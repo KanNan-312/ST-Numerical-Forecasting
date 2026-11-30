@@ -241,6 +241,116 @@ def _pick_best(detail_df: pd.DataFrame) -> pd.DataFrame:
     return best[CASE_LIBRARY_COLUMNS].sort_values(group_cols).reset_index(drop=True)
 
 
+def _score_run_dir(
+    run_dir: Path,
+    *,
+    ref_run_dir: Optional[Path],
+    ref_cfg: Optional[Dict[str, Any]],
+    device: Optional[torch.device],
+    max_batches: Optional[int],
+    splits: Sequence[str],
+    cfg_overrides: Optional[Dict[str, Any]],
+    verbose: bool,
+) -> Tuple[Path, Dict[str, Any], str, str, pd.DataFrame]:
+    """Score one run_dir in isolation -- shared by build_case_library (which
+    accumulates every run's rows into one combined table) and
+    iter_scored_runs (which yields each run's rows separately so the caller
+    never has to hold more than one run's instances in memory at once).
+
+    Returns ``(ref_run_dir, ref_cfg, model_name, category, detail_df)`` --
+    ``ref_run_dir``/``ref_cfg`` are passed back so the caller can thread them
+    into the next call (the first run_dir scored becomes the reference every
+    later one is validated against).
+    """
+    model, bundle, cfg = load_run(run_dir, device=device, cfg_overrides=cfg_overrides)
+    if ref_cfg is None:
+        ref_run_dir, ref_cfg = run_dir, cfg
+    else:
+        _validate_run_consistency(ref_run_dir, run_dir, ref_cfg, cfg)
+
+    model_name = str((cfg.get("model", {}) or {}).get("name"))
+    category = model_category(model_name)
+    if verbose:
+        print(f"[case_library] scoring {model_name} ({category}) from {run_dir} ...")
+
+    records: List[Dict[str, Any]] = []
+    for split in splits:
+        for meta, y_true_raw, y_pred_raw in _iter_instance_forecasts(
+            model, bundle, split, device=device, max_batches=max_batches
+        ):
+            diff = y_pred_raw - y_true_raw
+            mse = float(np.mean(np.square(diff)))
+            records.append(
+                {
+                    "model": model_name,
+                    "model_category": category,
+                    "split": split,
+                    "region_id": meta["region_id"],
+                    "lookback_start": meta["lookback_start"],
+                    "forecast_start": meta["forecast_start"],
+                    "forecast_end": meta["forecast_end"],
+                    "mse": mse,
+                    "mae": float(np.mean(np.abs(diff))),
+                    "rmse": float(np.sqrt(mse)),
+                    "y_true_raw": _join_values(y_true_raw),
+                    "y_pred_raw": _join_values(y_pred_raw),
+                }
+            )
+    if verbose:
+        print(f"[case_library]   {len(records)} instances scored")
+
+    model_df = pd.DataFrame.from_records(records)
+    if not model_df.empty:
+        model_df = model_df[DETAIL_COLUMNS]
+    return ref_run_dir, ref_cfg, model_name, category, model_df
+
+
+def iter_scored_runs(
+    run_dirs: List[Union[str, Path]],
+    *,
+    device: Optional[torch.device] = None,
+    max_batches: Optional[int] = None,
+    splits: Sequence[str] = ("val", "test"),
+    test_stride: Optional[int] = 1,
+    verbose: bool = True,
+) -> Iterator[Tuple[str, str, pd.DataFrame]]:
+    """Like :func:`build_case_library`, but yields one
+    ``(model_name, model_category, detail_df)`` at a time instead of
+    accumulating every run's rows into one combined in-memory table.
+
+    For a dense (``test_stride=1``) val+test case library on a dataset with
+    many sensors (e.g. pems03's 358), a single model's own detail rows can
+    already be millions of rows -- accumulating *every* model's rows in one
+    Python list before writing anything (what ``build_case_library`` does)
+    multiplies that by the number of models and risks OOM. This lets a
+    caller (``scripts/build_case_library.py``) flush/aggregate each model's
+    rows immediately and drop them before moving to the next model, so peak
+    memory stays bounded to one model's instance count.
+
+    See :func:`build_case_library` for what ``splits``/``test_stride`` mean.
+    """
+    run_dirs = [Path(r) for r in run_dirs]
+    if not run_dirs:
+        raise ValueError("run_dirs must be non-empty")
+
+    cfg_overrides = {"window": {"test_stride": int(test_stride)}} if test_stride is not None else None
+    ref_run_dir: Optional[Path] = None
+    ref_cfg: Optional[Dict[str, Any]] = None
+
+    for run_dir in run_dirs:
+        ref_run_dir, ref_cfg, model_name, category, model_df = _score_run_dir(
+            run_dir,
+            ref_run_dir=ref_run_dir,
+            ref_cfg=ref_cfg,
+            device=device,
+            max_batches=max_batches,
+            splits=splits,
+            cfg_overrides=cfg_overrides,
+            verbose=verbose,
+        )
+        yield model_name, category, model_df
+
+
 def build_case_library(
     run_dirs: List[Union[str, Path]],
     *,
@@ -268,6 +378,13 @@ def build_case_library(
     default, so its instance count matches your actual test set size instead
     of an artificially densified one.
 
+    Accumulates every run's instances into one combined in-memory table --
+    fine for a handful of models or a non-dense stride (e.g.
+    ``build_oracle_report``'s own default usage), but see
+    :func:`iter_scored_runs` instead if you're scoring many models at a
+    dense stride on a many-sensor dataset, where that combined table can run
+    into the tens of GB.
+
     Returns ``(case_library_df, detail_df)``:
       - ``detail_df``: one row per (model, instance) — ``mse``/``mae``/``rmse``
         over the whole forecast window (raw target units), plus the actual
@@ -278,58 +395,14 @@ def build_case_library(
         instance, the winning model only (by lowest mae) — derived from
         ``detail_df``.
     """
-    run_dirs = [Path(r) for r in run_dirs]
-    if not run_dirs:
-        raise ValueError("run_dirs must be non-empty")
-
-    detail_records: List[Dict[str, Any]] = []
-    ref_run_dir: Optional[Path] = None
-    ref_cfg: Optional[Dict[str, Any]] = None
-
-    cfg_overrides = {"window": {"test_stride": int(test_stride)}} if test_stride is not None else None
-
-    for run_dir in run_dirs:
-        model, bundle, cfg = load_run(run_dir, device=device, cfg_overrides=cfg_overrides)
-        if ref_cfg is None:
-            ref_run_dir, ref_cfg = run_dir, cfg
-        else:
-            _validate_run_consistency(ref_run_dir, run_dir, ref_cfg, cfg)
-
-        model_name = str((cfg.get("model", {}) or {}).get("name"))
-        category = model_category(model_name)
-        if verbose:
-            print(f"[case_library] scoring {model_name} ({category}) from {run_dir} ...")
-
-        n_instances = 0
-        for split in splits:
-            for meta, y_true_raw, y_pred_raw in _iter_instance_forecasts(
-                model, bundle, split, device=device, max_batches=max_batches
-            ):
-                diff = y_pred_raw - y_true_raw
-                mse = float(np.mean(np.square(diff)))
-                detail_records.append(
-                    {
-                        "model": model_name,
-                        "model_category": category,
-                        "split": split,
-                        "region_id": meta["region_id"],
-                        "lookback_start": meta["lookback_start"],
-                        "forecast_start": meta["forecast_start"],
-                        "forecast_end": meta["forecast_end"],
-                        "mse": mse,
-                        "mae": float(np.mean(np.abs(diff))),
-                        "rmse": float(np.sqrt(mse)),
-                        "y_true_raw": _join_values(y_true_raw),
-                        "y_pred_raw": _join_values(y_pred_raw),
-                    }
-                )
-                n_instances += 1
-        if verbose:
-            print(f"[case_library]   {n_instances} instances scored")
-
-    detail_df = pd.DataFrame.from_records(detail_records)
-    if not detail_df.empty:
-        detail_df = detail_df[DETAIL_COLUMNS]
+    chunks: List[pd.DataFrame] = list(
+        model_df
+        for _, _, model_df in iter_scored_runs(
+            run_dirs, device=device, max_batches=max_batches, splits=splits,
+            test_stride=test_stride, verbose=verbose,
+        )
+    )
+    detail_df = pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame(columns=DETAIL_COLUMNS)
     case_library_df = _pick_best(detail_df)
 
     if verbose:

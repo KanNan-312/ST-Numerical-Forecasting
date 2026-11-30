@@ -180,6 +180,13 @@ class STAEformerForecaster(GNNForecasterBase):
 
     name: str = "staeformer"
     requires_graph: bool = False  # pure attention + learned node/adaptive embeddings, no A_norm use
+
+    # Smaller than GNNForecasterBase's own default (8): pure self-attention
+    # over all nodes (no graph conv) means each batch materializes an
+    # [B, n_heads, N, N] spatial-attention tensor -- quadratic in node
+    # count, unlike dcrnn/graph_wavenet/stgcn's sparse graph convolution.
+    batch_size: int = 4
+
     input_embedding_dim: int = 24
     spatial_embedding_dim: int = 8
     adaptive_embedding_dim: int = 24

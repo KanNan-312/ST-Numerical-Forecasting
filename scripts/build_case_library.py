@@ -8,13 +8,21 @@ fitting). ``--models`` defaults to ensemble_st's own 8-model ``sub_models``
 list (configs/models/ensemble_st.yaml) -- there is no "scan every run
 found" fallback on purpose: pass --models explicitly to override.
 
+Each model is scored and flushed to disk one at a time (via
+``case_library.iter_scored_runs``) -- never more than one model's own
+instances are held in memory at once, since a dense (default) val+test
+case library on a many-sensor dataset (e.g. pems03's 358) can already be
+millions of rows for a *single* model; accumulating every model's rows
+together before writing anything would multiply that by the model count.
+
 Two files are written to --out-dir:
   - case_library.parquet (or .csv with --format csv) -- the actual library:
     one row per (model, instance), columns model/split/region_id/
     lookback_start/forecast_start/y_pred_raw only. mse/mae/rmse/y_true_raw/
-    model_category/forecast_end are computed internally (needed to build
-    the leaderboard below) then dropped from this file on purpose -- it's
-    meant to be a lean prediction store, not a scoring table.
+    model_category/forecast_end are computed internally per model (needed
+    to build the leaderboard below) then dropped before that model's chunk
+    is written -- this is meant to be a lean prediction store, not a
+    scoring table.
   - case_library_analysis.csv -- one row per (model, split): mean mae,
     mean-mse-derived rmse, and instance count, sorted by mae within each
     split -- the first row per split is the leading expert. Always csv
@@ -46,14 +54,18 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any, Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import torch
 
-from st_numeric_baselines.case_library import build_case_library
+from st_numeric_baselines.case_library import iter_scored_runs
 from st_numeric_baselines.experiments.run_discovery import add_runs_root_args, discover_run_dirs, resolve_runs_root
 from st_numeric_baselines.utils.config import load_yaml
 
@@ -93,43 +105,63 @@ def main() -> None:
         print(f"  {r}")
 
     device = torch.device(args.device) if args.device else None
-    _case_library_df, detail_df = build_case_library(
-        run_dirs, device=device, max_batches=args.max_eval_batches, verbose=True
-    )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Analysis file -- aggregate mae/rmse per (model, split) while those
-    # per-instance fields are still around, before the library file below
-    # drops them. rmse is aggregated as sqrt(mean(mse)), the same
-    # convention metrics/evaluator.py uses, not mean-of-per-instance-rmse.
-    leaderboard = (
-        detail_df.groupby(["model", "split"])
-        .agg(mae=("mae", "mean"), mse=("mse", "mean"), n_instances=("mse", "size"))
-        .reset_index()
-    )
-    leaderboard["rmse"] = np.sqrt(leaderboard["mse"])
-    leaderboard = (
-        leaderboard[["split", "model", "mae", "rmse", "n_instances"]]
-        .sort_values(["split", "mae"])
-        .reset_index(drop=True)
-    )
+    out_path = out_dir / f"case_library.{args.format}"
     analysis_path = out_dir / "case_library_analysis.csv"
+
+    leaderboard_rows: List[Dict[str, Any]] = []
+    parquet_writer: pq.ParquetWriter | None = None
+    csv_header_written = False
+    total_rows = 0
+
+    try:
+        for model_name, _category, model_df in iter_scored_runs(
+            run_dirs, device=device, max_batches=args.max_eval_batches, verbose=True,
+        ):
+            if model_df.empty:
+                continue
+            total_rows += len(model_df)
+
+            # Leaderboard: aggregate this one model's rows per split (a
+            # handful of rows) -- rmse as sqrt(mean(mse)), same convention
+            # metrics/evaluator.py uses, not mean-of-per-instance-rmse.
+            agg = (
+                model_df.groupby("split")
+                .agg(mae=("mae", "mean"), mse=("mse", "mean"), n_instances=("mse", "size"))
+                .reset_index()
+            )
+            agg["model"] = model_name
+            agg["rmse"] = np.sqrt(agg["mse"])
+            leaderboard_rows.extend(agg[["split", "model", "mae", "rmse", "n_instances"]].to_dict("records"))
+
+            # Library: trim to the lean columns and flush this model's rows
+            # straight to disk now, so model_df can be freed before the next
+            # model is scored -- never more than one model's rows in memory.
+            lib_chunk = model_df[LIBRARY_COLUMNS]
+            if args.format == "csv":
+                lib_chunk.to_csv(
+                    out_path, index=False, mode="a" if csv_header_written else "w", header=not csv_header_written
+                )
+                csv_header_written = True
+            else:
+                table = pa.Table.from_pandas(lib_chunk, preserve_index=False)
+                if parquet_writer is None:
+                    parquet_writer = pq.ParquetWriter(out_path, table.schema)
+                parquet_writer.write_table(table)
+    finally:
+        if parquet_writer is not None:
+            parquet_writer.close()
+
+    if total_rows == 0:
+        raise SystemExit("No instances scored across the given runs")
+
+    leaderboard = pd.DataFrame.from_records(leaderboard_rows).sort_values(["split", "mae"]).reset_index(drop=True)
     leaderboard.to_csv(analysis_path, index=False)
     print(f"Saved leaderboard ({len(leaderboard)} model x split rows, lowest mae per split leads) -> {analysis_path}")
     print(leaderboard.to_string(index=False))
-
-    # Library file -- the lean prediction store: everything the leaderboard
-    # above already captured (mse/mae/rmse/y_true_raw/model_category/
-    # forecast_end) is dropped here on purpose.
-    library_df = detail_df[LIBRARY_COLUMNS]
-    out_path = out_dir / f"case_library.{args.format}"
-    if args.format == "csv":
-        library_df.to_csv(out_path, index=False)
-    else:
-        library_df.to_parquet(out_path, index=False)
-    print(f"Saved case library ({len(library_df)} rows: one per model per instance) -> {out_path}")
+    print(f"Saved case library ({total_rows} rows: one per model per instance) -> {out_path}")
 
 
 if __name__ == "__main__":
