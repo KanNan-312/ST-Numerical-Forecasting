@@ -41,7 +41,7 @@ for DATASET in "${DATASETS[@]}"; do
   echo "Generating report for ${DATASET}..."
   python scripts/make_report.py \
     --runs "runs/${DATASET}/" \
-    --out "runs/${DATASET}/report"
+    --out "runs/${DATASET}/report.csv"
 done
 
 echo "All jobs finished."

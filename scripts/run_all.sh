@@ -3,9 +3,9 @@
 #
 # Full sweep: every model in the registry x every dataset below, then (per
 # dataset, since it's window-scoped and can't mix datasets) a case-library
-# build, then (once, at the very end) one combined report over everything
-# in runs/ -- make_report.py already groups its output by dataset x task
-# on its own, so a single final call covers every dataset swept here.
+# build and a report.csv -- make_report.py expects one dataset+window run
+# folder per call, so both are built inside the per-dataset loop, not once
+# at the end over all of runs/.
 #
 # set -euo pipefail stays commented out on purpose: one model failing on
 # one dataset (e.g. a requires_graph=True model on a dataset with no
@@ -77,11 +77,11 @@ for DATASET in "${DATASETS[@]}"; do
   python scripts/build_case_library.py \
     --dataset "${DATASET}" --window "${WINDOW}" \
     --out-dir "runs/${DATASET}/${WINDOW}/case_library"
-done
 
-echo "Generating combined report over runs/..."
-python scripts/make_report.py \
-  --runs "runs/" \
-  --out "runs/report"
+  echo "Generating report for ${DATASET} (${WINDOW})..."
+  python scripts/make_report.py \
+    --runs "runs/${DATASET}/${WINDOW}" \
+    --out "runs/${DATASET}/${WINDOW}/report.csv"
+done
 
 echo "All jobs finished."
