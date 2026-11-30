@@ -1,7 +1,9 @@
 """Per-instance case library: for a set of already-trained model checkpoints,
 compute each model's error on every (region, lookback/forecast window)
-instance across the full train+val+test span, and record the best model per
-instance.
+instance across the val+test span, and record the best model per instance.
+Train is excluded by default -- those instances were in-context during
+fitting, so scoring them doesn't tell you anything about generalization
+(pass splits=("train","val","test") explicitly if you want it anyway).
 
 The detail table is one row per (model, instance): mse/mae/rmse over the
 whole forecast window (raw target units), plus the raw forecasted and true
@@ -244,15 +246,17 @@ def build_case_library(
     *,
     device: Optional[torch.device] = None,
     max_batches: Optional[int] = None,
-    splits: Sequence[str] = ("train", "val", "test"),
+    splits: Sequence[str] = ("val", "test"),
     test_stride: Optional[int] = 1,
     verbose: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Build the per-instance case library across ``run_dirs``.
 
-    ``splits``: which split(s) to score instances from (default: all three,
-    for the full case library). Pass ``("test",)`` to restrict to the held-out
-    test set only, e.g. for :func:`st_numeric_baselines.oracle_selection.build_oracle_report`.
+    ``splits``: which split(s) to score instances from (default: val+test --
+    train is excluded since those instances were in-context during fitting).
+    Pass ``("test",)`` to restrict to the held-out test set only, e.g. for
+    :func:`st_numeric_baselines.oracle_selection.build_oracle_report`, or
+    ``("train", "val", "test")`` to get the old all-splits behavior back.
 
     ``test_stride``: forced onto every run's ``window.test_stride`` before
     scoring (default ``1`` — dense, every possible test window, for this

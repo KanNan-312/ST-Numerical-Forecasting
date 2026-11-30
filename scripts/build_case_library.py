@@ -2,8 +2,9 @@
 
 For each model listed (or every run found under --runs-root), reload its
 checkpoint, score every (region, lookback/forecast window) instance across
-the full train+val+test span in raw target units, and record which model
-wins each instance.
+the val+test span in raw target units, and record which model wins each
+instance. Train is excluded -- those instances were in-context during
+fitting, so scoring them doesn't tell you anything about generalization.
 
 One file is written to --out-dir:
   - case_library.csv — one row per (model, instance): mse/mae/rmse over the
