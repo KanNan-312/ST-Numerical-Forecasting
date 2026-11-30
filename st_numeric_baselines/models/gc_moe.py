@@ -5,9 +5,13 @@ Reference: https://github.com/Ahghaffari/gc_moe  (arXiv:2605.30486)
 
 Confirmed from source (``src/moe_model.py``'s ``GraphConditionedExpertRouter``
 / ``MoE_STLoRA``): experts are **frozen, independently pretrained** GNN
-models — this registry trains them via each sub-model's own ``fit()``
-first (reusing ``ensemble_st.py``'s delegation pattern), then freezes every
-parameter. A small ("~17K param", per the paper) **router** combines a
+models — this registry reuses an already-trained standalone run's
+checkpoint for each expert when one exists (same dataset/window/task,
+``use_pretrained=True`` by default — see ``ensemble_utils.fit_or_load_submodel``,
+the same mechanism ``ensemble_st.py``/``xgb_stack.py`` use), falling back to
+training that expert from scratch via its own ``fit()`` otherwise, then
+freezes every parameter regardless of which path it came from. A small
+("~17K param", per the paper) **router** combines a
 *static* pathway (9 real graph-topology features — degree, closeness,
 clustering, PageRank, betweenness, k-core, eigenvector centrality, the
 Fiedler vector, and the 3rd Laplacian eigenvector — computed once from the
@@ -49,6 +53,7 @@ from st_numeric_baselines.bundles.datatypes import ProcBundle
 from st_numeric_baselines.graph.loader import load_graph
 from st_numeric_baselines.graph.torch_adj import sparse_adj
 from st_numeric_baselines.models.base import BaseForecaster
+from st_numeric_baselines.models.ensemble_utils import fit_or_load_submodel
 from st_numeric_baselines.models.hparams import apply_hparams
 from st_numeric_baselines.models.registry import get as get_model
 from st_numeric_baselines.models.registry import register
@@ -197,12 +202,29 @@ class GCMoEForecaster(BaseForecaster):
         self.router_lr: float = 1e-3
         self.router_patience: int = 5
 
+        # If True (default), reuse an already-trained standalone run's
+        # checkpoint.pt for an expert instead of training it again from
+        # scratch -- see ensemble_st.py's use_pretrained for the full story
+        # (same mechanism, shared via ensemble_utils.fit_or_load_submodel).
+        self.use_pretrained: bool = True
+
         self._experts: List[BaseForecaster] = []
         self._expert_names: List[str] = []
         self._router: Optional[GraphConditionedRouter] = None
         self._n_nodes: Optional[int] = None
         self._pred_len: Optional[int] = None
         self._graph_dataloaders = None  # duck-typed "graph mode" signal, see ensemble_st.py
+        self._run_context: Optional[Dict[str, Any]] = None
+
+    def _instantiate(self, name: str) -> BaseForecaster:
+        sub = get_model(name)
+        apply_hparams(sub, (self.expert_hparams or {}).get(name, {}))
+        return sub
+
+    def set_run_context(self, *, dataset_name: str, task_name: str, out_root: Union[str, Path]) -> None:
+        """Called by experiments.sweep.run_one_cfg -- see ensemble_st.py's own
+        set_run_context for what this enables."""
+        self._run_context = {"dataset_name": dataset_name, "task_name": task_name, "out_root": out_root}
 
     # ── fit ──────────────────────────────────────────────────────────────────
 
@@ -217,13 +239,20 @@ class GCMoEForecaster(BaseForecaster):
             )
         dev = device if device is not None else torch.device("cpu")
 
-        # stage 1: train each expert normally, then freeze every parameter
+        # stage 1: reuse each expert's standalone checkpoint if one already
+        # exists (else train it from scratch), then freeze every parameter
+        # regardless of which path it came from
         self._expert_names = list(self.expert_models)
         self._experts = []
         for mname in self._expert_names:
-            sub = get_model(mname)
-            apply_hparams(sub, (self.expert_hparams or {}).get(mname, {}))
-            sub.fit(bundle, device=dev)
+            sub, _ = fit_or_load_submodel(
+                mname,
+                instantiate=self._instantiate,
+                bundle=bundle,
+                device=dev,
+                use_pretrained=self.use_pretrained,
+                run_context=self._run_context,
+            )
             net = getattr(sub, "_net", None)
             if net is not None:
                 for p in net.parameters():
@@ -390,8 +419,7 @@ class GCMoEForecaster(BaseForecaster):
         self._expert_names = list(payload["expert_names"])
         self._experts = []
         for mname in self._expert_names:
-            sub = get_model(mname)
-            apply_hparams(sub, (self.expert_hparams or {}).get(mname, {}))
+            sub = self._instantiate(mname)
             sub.load_checkpoint(p.parent / f"{p.stem}__{mname}.pt", device=dev)
             self._experts.append(sub)
 

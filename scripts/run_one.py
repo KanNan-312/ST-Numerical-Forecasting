@@ -167,7 +167,9 @@ def main() -> None:
     save_yaml(paths.config_path, cfg)
 
     # run
-    result = run_one_cfg(cfg=cfg, device=cfg.get("run", {}).get("device", None), out_dir=paths.run_dir)
+    result = run_one_cfg(
+        cfg=cfg, device=cfg.get("run", {}).get("device", None), out_dir=paths.run_dir, out_root=args.out_root
+    )
 
     save_json(paths.metrics_path, result)
     save_json(paths.env_path, collect_env())

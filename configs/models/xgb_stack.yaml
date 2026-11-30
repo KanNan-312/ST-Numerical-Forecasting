@@ -15,6 +15,15 @@ model:
     #   dcrnn:
     #     epochs: 20
 
+    # If a sub-model already has its own standalone run for this exact
+    # dataset/window/task (e.g. run_all.sh runs every model solo before
+    # ensemble_st/xgb_stack, on purpose), reuse that run's checkpoint.pt
+    # instead of training it again from scratch here -- its val-split
+    # predictions are still genuinely out-of-sample either way, since val
+    # was never used to fit its weights. Falls back to training from
+    # scratch per sub-model if no matching checkpoint is found yet.
+    use_pretrained: true
+
     # Meta-learner (XGBRegressor) hyperparameters -- same defaults as models/xgb.yaml.
     n_estimators: 300
     learning_rate: 0.05

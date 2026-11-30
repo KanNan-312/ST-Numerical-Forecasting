@@ -211,6 +211,7 @@ def run_one_cfg(
     aligned: Optional[AlignedData] = None,
     device: Optional[str] = None,
     out_dir: Optional[Union[str, Path]] = None,
+    out_root: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     t0_total = time.perf_counter()
 
@@ -235,6 +236,22 @@ def run_one_cfg(
         max_eval = int(max_eval)
         if max_eval <= 0:
             max_eval = None
+
+    # Tell models that want it (ensemble_st, xgb_stack, gc_moe) where this
+    # run's dataset/task/out_root are, so they can reuse an already-trained
+    # standalone sub-model run's checkpoint.pt (at
+    # out_root/<dataset>/<window>/<sub_model>__<task>/checkpoint.pt, the
+    # same convention scripts/run_one.py's own default run_name uses)
+    # instead of retraining it.
+    if out_root is not None and hasattr(model, "set_run_context"):
+        dataset_name = (cfg.get("dataset", {}) or {}).get("name")
+        task_name = (cfg.get("task", {}) or {}).get("name")
+        if dataset_name is not None and task_name is not None:
+            model.set_run_context(
+                dataset_name=str(dataset_name),
+                task_name=str(task_name),
+                out_root=out_root,
+            )
 
     # fit / eval
     sync_device(dev)

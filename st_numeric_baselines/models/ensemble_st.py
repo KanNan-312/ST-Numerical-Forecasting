@@ -30,7 +30,7 @@ import torch
 
 from st_numeric_baselines.bundles.datatypes import ProcBundle
 from st_numeric_baselines.models.base import BaseForecaster
-from st_numeric_baselines.models.ensemble_utils import adapt_batch_for_submodel, is_graph_model
+from st_numeric_baselines.models.ensemble_utils import adapt_batch_for_submodel, fit_or_load_submodel, is_graph_model
 from st_numeric_baselines.models.hparams import apply_hparams
 from st_numeric_baselines.models.registry import get as get_model
 from st_numeric_baselines.models.registry import register
@@ -51,6 +51,15 @@ class EnsembleSTForecaster(BaseForecaster):
             "dlinear", "itransformer", "patchtst", "timemixer",
         ]
         self.sub_model_hparams: Dict[str, Dict[str, Any]] = {}
+
+        # If True (default), reuse an already-trained standalone run's
+        # checkpoint.pt for a sub-model instead of training it again from
+        # scratch -- see ensemble_utils.fit_or_load_submodel. Requires
+        # set_run_context() to have been called (run_one.py does this
+        # automatically); falls back to training from scratch per sub-model
+        # when no matching checkpoint is found yet.
+        self.use_pretrained: bool = True
+
         self._fitted: List[BaseForecaster] = []
         self._fitted_names: List[str] = []
         self._graph_dataloaders: Optional[Dict[str, Any]] = None  # duck-typed "graph mode" signal
@@ -58,11 +67,19 @@ class EnsembleSTForecaster(BaseForecaster):
         # metrics/loss.py) -- both check getattr(model, "_graph_dataloaders",
         # None), not isinstance(GNNForecasterBase), so just having this
         # attribute set is enough to route evaluation through graph mode.
+        self._run_context: Optional[Dict[str, Any]] = None
 
     def _instantiate(self, name: str) -> BaseForecaster:
         sub = get_model(name)
         apply_hparams(sub, (self.sub_model_hparams or {}).get(name, {}))
         return sub
+
+    def set_run_context(self, *, dataset_name: str, task_name: str, out_root: Union[str, Path]) -> None:
+        """Called by experiments.sweep.run_one_cfg so this run's own
+        dataset/task/out_root are known -- lets fit() look up each
+        sub-model's own standalone run (same dataset/window/task) and reuse
+        its checkpoint instead of retraining it."""
+        self._run_context = {"dataset_name": dataset_name, "task_name": task_name, "out_root": out_root}
 
     def _sync_graph_dataloaders(self) -> None:
         for sub in self._fitted:
@@ -85,8 +102,14 @@ class EnsembleSTForecaster(BaseForecaster):
         self._fitted = []
         self._fitted_names = list(self.sub_models)
         for name in self._fitted_names:
-            sub = self._instantiate(name)
-            sub.fit(bundle, device=dev)
+            sub, _ = fit_or_load_submodel(
+                name,
+                instantiate=self._instantiate,
+                bundle=bundle,
+                device=dev,
+                use_pretrained=self.use_pretrained,
+                run_context=self._run_context,
+            )
             self._fitted.append(sub)
         self._sync_graph_dataloaders()
 

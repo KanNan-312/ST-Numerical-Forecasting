@@ -7,7 +7,8 @@ batch["x"] is [B,L,Dx]).
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -15,12 +16,70 @@ from torch.utils.data import DataLoader
 
 from st_numeric_baselines.bundles.datatypes import ProcBundle
 from st_numeric_baselines.data.graph_dataset import GraphWindowDataset, graph_collate
+from st_numeric_baselines.data.windowing import window_label
 from st_numeric_baselines.models.base import BaseForecaster
 
 # Batch size used only for the ad hoc val-split feature collection in
 # collect_stacking_features -- unrelated to any sub-model's own training
 # batch size, just a tradeoff between loop overhead and memory here.
 _FEATURE_COLLECTION_BATCH_SIZE = 8
+
+
+def sub_model_checkpoint_path(
+    *, out_root: Union[str, Path], dataset_name: str, window: str, task_name: str, sub_name: str
+) -> Path:
+    """The exact path scripts/run_one.py would have written that sub-model's
+    checkpoint to, for a standalone run on the same dataset/window/task --
+    see scripts/run_one.py's own ``run_name = f"{dataset}/{window}/{model}__{task}"``."""
+    return Path(out_root) / dataset_name / window / f"{sub_name}__{task_name}" / "checkpoint.pt"
+
+
+def fit_or_load_submodel(
+    name: str,
+    *,
+    instantiate: Callable[[str], BaseForecaster],
+    bundle: ProcBundle,
+    device: Optional[torch.device],
+    use_pretrained: bool,
+    run_context: Optional[Dict[str, Any]],
+    verbose: bool = True,
+) -> Tuple[BaseForecaster, bool]:
+    """Reuse an already-trained standalone run's checkpoint for sub-model
+    `name` if one exists (same dataset/window/task as the ensemble/stacker's
+    own current run, via `run_context` -- see BaseForecaster-adjacent
+    `set_run_context`), instead of training it from scratch again. Falls
+    back to a fresh `fit()` when `use_pretrained` is False, `run_context`
+    wasn't set (e.g. ensemble_st/xgb_stack used directly from Python, not
+    through run_one.py), or no matching checkpoint is found yet (e.g. this
+    sub-model hasn't had its own standalone run in this sweep).
+
+    Returns (sub_model, was_loaded_from_checkpoint).
+    """
+    sub = instantiate(name)
+
+    ckpt_path: Optional[Path] = None
+    if use_pretrained and run_context:
+        ckpt_path = sub_model_checkpoint_path(
+            out_root=run_context["out_root"],
+            dataset_name=run_context["dataset_name"],
+            window=window_label(bundle.raw.spec),
+            task_name=run_context["task_name"],
+            sub_name=name,
+        )
+
+    if ckpt_path is not None and ckpt_path.exists():
+        if verbose:
+            print(f"[{name}] reusing existing checkpoint: {ckpt_path}")
+        sub.load_checkpoint(ckpt_path, device=device)
+        if hasattr(sub, "setup_graph_dataloaders"):
+            sub.setup_graph_dataloaders(bundle)
+        return sub, True
+
+    if verbose and use_pretrained:
+        reason = "no run_context" if not run_context else f"no checkpoint at {ckpt_path}"
+        print(f"[{name}] training from scratch ({reason})")
+    sub.fit(bundle, device=device)
+    return sub, False
 
 
 def is_graph_model(model: BaseForecaster) -> bool:

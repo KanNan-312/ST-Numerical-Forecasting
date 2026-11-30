@@ -14,3 +14,11 @@ model:
     # sub_model_hparams:
     #   dcrnn:
     #     epochs: 20
+
+    # If a sub-model already has its own standalone run for this exact
+    # dataset/window/task (e.g. run_all.sh runs every model solo before
+    # ensemble_st/xgb_stack, on purpose), reuse that run's checkpoint.pt
+    # instead of training it again from scratch here. Falls back to
+    # training from scratch per sub-model if no matching checkpoint is
+    # found yet. Set to false to always retrain every sub-model fresh.
+    use_pretrained: true

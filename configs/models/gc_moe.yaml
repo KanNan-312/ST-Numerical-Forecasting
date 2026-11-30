@@ -5,6 +5,15 @@ model:
     # below) then frozen; only the router is trained after that.
     expert_models: [graph_wavenet, stgcn, agcrn]
     expert_hparams: {}
+
+    # If an expert already has its own standalone run for this exact
+    # dataset/window/task (e.g. run_all.sh runs every model solo before
+    # gc_moe, on purpose), reuse that run's checkpoint.pt instead of
+    # training it again from scratch here -- it gets frozen either way.
+    # Falls back to training from scratch per expert if no matching
+    # checkpoint is found yet.
+    use_pretrained: true
+
     embed_dim: 32
     dynamic_dim: 32
     top_k: null          # null -> dense softmax over all experts; set an int to sparsify
