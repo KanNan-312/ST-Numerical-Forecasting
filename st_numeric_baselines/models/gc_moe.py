@@ -89,7 +89,12 @@ def _compute_graph_features(A: np.ndarray) -> np.ndarray:
         betweenness = nx.betweenness_centrality(G)
     except Exception:
         betweenness = {i: 0.0 for i in range(n)}
-    kcore = nx.core_number(nx.Graph(G))  # core_number requires a simple graph (no self-loops/multi-edges)
+    # core_number requires a simple graph with no self-loops (nx.Graph(G) alone only
+    # strips multi-edges, not self-loops -- PEMS0x adjacency matrices commonly have
+    # nonzero diagonals, e.g. a normalized A+I, so these must be dropped explicitly).
+    G_simple = nx.Graph(G)
+    G_simple.remove_edges_from(nx.selfloop_edges(G_simple))
+    kcore = nx.core_number(G_simple)
     try:
         eigenvector = nx.eigenvector_centrality_numpy(G)
     except Exception:

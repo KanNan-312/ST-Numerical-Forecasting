@@ -2,6 +2,7 @@
 # CUDA/CPU setup (https://pytorch.org/get-started/locally/).
 numpy
 pandas
+pyarrow  # pandas.to_parquet/read_parquet backend -- scripts/build_case_library.py's default --format
 pyyaml
 scikit-learn
 tabulate
