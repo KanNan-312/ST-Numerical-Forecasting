@@ -1,0 +1,20 @@
+# Graph-free variant of ensemble_st.yaml, for datasets with no graph.npz
+# (e.g. redfin_metro_housing). model.name stays "ensemble_st" (the registry
+# key, used for the run dir name) -- only this file's sub_models list
+# differs from the default: dcrnn (requires_graph=True) swapped for agcrn.
+# graph_wavenet needs no swap -- it already has requires_graph=False in
+# this codebase (runs adaptive-only on its self-adaptive adjacency alone,
+# same as the paper's own --aptonly mode, when no graph.path is set; see
+# models/gnn/gnn_forecaster.py's GraphWaveNetForecaster). mtgnn was
+# considered but dropped: its dilated-inception temporal conv uses kernel
+# sizes up to 7 with dilation up to 2 (pad up to 12), which on this
+# dataset's seq_len=4 window means those branches see almost nothing but
+# zero-padding -- a poor architectural fit for such a short lookback, not
+# just "untested". agcrn has no such issue (a plain recurrent cell, fine
+# at any sequence length).
+model:
+  name: ensemble_st
+  hparams:
+    sub_models: [stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    sub_model_hparams: {}
+    use_pretrained: true

@@ -1,0 +1,53 @@
+# Redfin metro-level weekly housing panel (data/redfin_metro_housing/redfin_metro_housing.csv).
+# 49 metro areas, weekly (Monday-start) from 2022-01-03 to 2026-11-02, no
+# missing values, perfectly balanced panel (253 weeks x 49 regions).
+#
+# NOT the same dataset as configs/dataset/redfin_metro_house.yaml (singular
+# "house") -- that one is an unused template for a different, monthly Redfin
+# export with a different column schema. Don't confuse the two.
+#
+# No lat/lon in this export, so no graph.npz can be built the way
+# dc_house/seattle_house do (see scripts/build_knn_graph.py) -- graph.path
+# stays null. Only run models with requires_graph=False (see
+# scripts/run_redfin_metro_housing.sh for the exact list); any other GNN
+# model raises a clear "requires graph.path to be set" error rather than
+# running silently wrong.
+dataset:
+  name: redfin_metro_housing
+
+data:
+  path: data/redfin_metro_housing/redfin_metro_housing.csv
+  id_col: region_id
+  time_col: date
+  target_col: median_sale_price
+  feature_cols: [homes_sold, median_days_on_market, new_listings, active_listings, pending_sales,
+                 median_new_listing_price, median_new_listing_price_per_sqft, inventory,
+                 average_sale_to_list_ratio]
+  drop_cols: [metro]   # metro display name -- not a feature
+  freq: W   # weekly, Monday-start
+  impute: true
+  n_zip: 0  # use all 49 regions
+
+graph:
+  path: null   # no lat/lon in this export -- see note above
+
+split:
+  # Explicit calendar cutoffs per the requested train=2022-2023 /
+  # val=2024-2025 / test=2026 split. val_start_date/test_start_date are the
+  # exact first week-start dates on/after 2024-01-01 and 2026-01-01 present
+  # in the data (2024-01-01 itself is a Monday in the data; 2026-01-01 is
+  # not, so the test split's first row is 2026-01-05) -- train ends up
+  # [2022-01-03, 2024-01-01), val [2024-01-01, 2026-01-05), test
+  # [2026-01-05, 2026-11-02] (104 / 105 / 44 weeks).
+  mode: date
+  val_start_date: "2024-01-01"
+  test_start_date: "2026-01-05"
+
+window:
+  # "past 4 weeks -> next 4 weeks" as requested. label_len defaults to
+  # seq_len // 2 elsewhere in this repo (data/windowing.py::make_window_spec)
+  # when unset; set explicitly here since seq_len is unusually short.
+  seq_len: 4
+  label_len: 2
+  pred_len: 4
+  test_stride: 1   # 44-week test span is small; no need to stride through it
