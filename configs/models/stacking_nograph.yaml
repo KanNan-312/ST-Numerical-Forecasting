@@ -1,0 +1,23 @@
+# Graph-free variant of stacking.yaml, for datasets with no graph.npz
+# (e.g. redfin_metro_housing). Same sub_models list as
+# ensemble_st_nograph.yaml -- see its comment (dcrnn dropped; graph_wavenet
+# needs no swap, it's already requires_graph=False; mtgnn dropped as a bad
+# architectural fit for this dataset's seq_len=4 window). model.name stays
+# "stacking" (the registry key, used for the run dir name).
+model:
+  name: stacking
+  hparams:
+    sub_models: [stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    sub_model_hparams: {}
+    use_pretrained: true
+
+    # Same option as ensemble_st_nograph.yaml -- keep only the 3
+    # sub-models with the best standalone val-split MAE. Set to null to
+    # stack over all of sub_models unfiltered. Logged under
+    # "expert_selection" in this run's metrics.json.
+    top_k_experts: 3
+
+    # "ridge" (sklearn RidgeCV, default) or "xgb" (xgboost.XGBRegressor) --
+    # see models/stacking.py's module docstring.
+    method: ridge
+    alphas: [0.01, 0.1, 1.0, 10.0, 100.0]

@@ -61,6 +61,60 @@ def invert_to_raw(bundle: ProcBundle, y_true_proc: Any, y_pred_proc: Any):
     return t_raw, p_raw
 
 
+def invert_pred_to_raw(bundle: ProcBundle, y_proc: Any) -> np.ndarray:
+    """Just the one-sided half of :func:`invert_to_raw` -- inverts a single
+    processed-space ``[B,H,Dy]`` tensor (a prediction, or equally a
+    ground-truth target: the math is identical either way) to raw
+    target-space ``[B,H]``, with no paired array required. Used by
+    ``models/ensemble_utils.py`` to move each sub-model's own prediction
+    (and the true val-split target) to raw units *before* combining them
+    (averaging or feeding a meta-learner) -- averaging/stacking in
+    processed space then inverting once at the end is NOT equivalent,
+    since the pipeline's log1p stage is nonlinear (Jensen's inequality).
+    """
+    yp = _to_numpy(y_proc).astype(np.float32)
+    if yp.ndim != 3:
+        raise ValueError(f"Expected [B,H,Dy], got {yp.shape}")
+    B, H, Dy = yp.shape
+    y_idx_full, d_proc, raw_target_index = _bundle_target_indices(bundle)
+
+    full_p = np.zeros((B, H, d_proc), dtype=np.float32)
+    full_p[:, :, y_idx_full] = yp
+    p_raw_full = bundle.pipeline.inverse(full_p, keep_log=False)
+    return p_raw_full[:, :, raw_target_index].astype(np.float64)
+
+
+def raw_target_to_proc(bundle: ProcBundle, raw_pred: np.ndarray) -> torch.Tensor:
+    """Inverse of :func:`invert_pred_to_raw`: re-encodes a raw target-space
+    ``[B,H]`` array back into a processed-space ``[B,H,Dy]`` tensor, so a
+    raw-space combination (ensemble average / meta-learner output) can
+    still be returned from a model's ``predict_batch`` -- the shared
+    ``evaluate_forecaster``/``case_library`` machinery always calls
+    :func:`invert_to_raw` on whatever ``predict_batch`` returns, exactly
+    once, outside of it; re-encoding here makes that one call recover this
+    exact raw value unchanged, rather than double-inverting it.
+
+    Only exact when every pipeline stage after (forward order) / before
+    (inverse order) the target column is strictly per-column -- true for
+    log/clip/zscore (this benchmark's only stages actually used for
+    ensemble_st/stacking so far), NOT true if pca is enabled (PCA mixes
+    columns, so the zero-filled non-target columns used here would no
+    longer round-trip correctly). ``configs/default.yaml`` ships with
+    ``pca.enabled: false``; this is not re-checked here.
+    """
+    y_idx_full, d_proc, raw_target_index = _bundle_target_indices(bundle)
+    raw = np.asarray(raw_pred, dtype=np.float32)
+    if raw.ndim != 2:
+        raise ValueError(f"Expected [B,H], got {raw.shape}")
+    B, H = raw.shape
+
+    full_raw = np.zeros((B, H, d_proc), dtype=np.float32)
+    full_raw[:, :, raw_target_index] = raw
+    full_proc = bundle.pipeline.transform(full_raw)
+    y_proc = full_proc[:, :, y_idx_full].astype(np.float32)
+    return torch.from_numpy(y_proc)
+
+
 def per_sample_errors(bundle: ProcBundle, y_true_proc: Any, y_pred_proc: Any):
     """Per-row MAE and RMSE in raw target units, averaged over the horizon axis.
 

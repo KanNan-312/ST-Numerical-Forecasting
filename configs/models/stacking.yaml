@@ -1,0 +1,54 @@
+model:
+  name: stacking
+  hparams:
+    # Learned meta-learner -- see models/stacking.py's module docstring.
+    # Every sub-model is trained with its own defaults (or an override
+    # below) on the same data, then the chosen meta-learner (see `method`
+    # below) learns to combine their predictions (in raw target units),
+    # fit on each sub-model's out-of-sample val-split forecast. Same
+    # sub-model list as ensemble_st's default, so the two are directly
+    # comparable (fixed average vs. learned combination).
+    sub_models: [dcrnn, stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    sub_model_hparams: {}
+    # Example per-sub-model override:
+    # sub_model_hparams:
+    #   dcrnn:
+    #     epochs: 20
+
+    # If a sub-model already has its own standalone run for this exact
+    # dataset/window/task (e.g. run_all.sh runs every model solo before
+    # ensemble_st/stacking, on purpose), reuse that run's checkpoint.pt
+    # instead of training it again from scratch here -- its val-split
+    # predictions are still genuinely out-of-sample either way, since val
+    # was never used to fit its weights. Falls back to training from
+    # scratch per sub-model if no matching checkpoint is found yet.
+    use_pretrained: true
+
+    # Same option as ensemble_st.yaml -- keep only the 3 sub-models with
+    # the best standalone val-split MAE before fitting the meta-learner.
+    # Set to null to stack over all of sub_models unfiltered. Which models
+    # were ranked, their val MAE, and which were kept is logged to stdout
+    # and saved into this run's metrics.json under "expert_selection".
+    top_k_experts: 3
+
+    # Meta-learner choice: "ridge" (sklearn RidgeCV, default -- a plain
+    # linear combiner, the standard choice for stacking this few features)
+    # or "xgb" (xgboost.XGBRegressor, this model's original meta-learner,
+    # kept available as an option). Only the hyperparameters for whichever
+    # one is picked below are actually used.
+    method: ridge
+
+    # RidgeCV hyperparameters -- candidate regularization strengths;
+    # RidgeCV internally cross-validates to pick the best one. Used only
+    # when method: ridge.
+    alphas: [0.01, 0.1, 1.0, 10.0, 100.0]
+
+    # XGBRegressor hyperparameters -- same defaults as models/xgb.yaml.
+    # Used only when method: xgb.
+    n_estimators: 300
+    learning_rate: 0.05
+    max_depth: 6
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    random_state: 0

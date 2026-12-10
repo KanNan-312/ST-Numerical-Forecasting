@@ -29,7 +29,7 @@ MODELS=(
   "gc_moe"
   "testam"
   "ensemble_st"
-  "xgb_stack"
+  "stacking"
 )
 
 DATASETS=(

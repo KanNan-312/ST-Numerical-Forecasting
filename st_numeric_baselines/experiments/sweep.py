@@ -237,7 +237,7 @@ def run_one_cfg(
         if max_eval <= 0:
             max_eval = None
 
-    # Tell models that want it (ensemble_st, xgb_stack, gc_moe) where this
+    # Tell models that want it (ensemble_st, stacking, gc_moe) where this
     # run's dataset/task/out_root are, so they can reuse an already-trained
     # standalone sub-model run's checkpoint.pt (at
     # out_root/<dataset>/<window>/<sub_model>__<task>/checkpoint.pt, the
@@ -329,4 +329,11 @@ def run_one_cfg(
     hist = extract_train_history(model)
     if hist is not None:
         out["train_history"] = hist
+
+    # ensemble_st/stacking's top_k_experts selection evidence (which
+    # sub-models were ranked, their val MAE, which were kept) -- same
+    # duck-typed, opt-in pattern as train_history above.
+    expert_selection = getattr(model, "expert_selection", None)
+    if expert_selection is not None:
+        out["expert_selection"] = expert_selection
     return out

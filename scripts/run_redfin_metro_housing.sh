@@ -53,14 +53,14 @@ for MODEL in "${MODELS[@]}"; do
     --device cuda
 done
 
-# ensemble_st / xgb_stack's own default sub_models list includes dcrnn
+# ensemble_st / stacking's own default sub_models list includes dcrnn
 # (requires_graph=True) -- use the *_nograph model configs instead
-# (configs/models/ensemble_st_nograph.yaml / xgb_stack_nograph.yaml), which
-# swap it for agcrn (graph_wavenet needs no swap; mtgnn is dropped -- see
-# the MODELS comment above). Each still registers its run under the plain
-# "ensemble_st"/"xgb_stack" name (that's model.name inside the yaml, not
+# (configs/models/ensemble_st_nograph.yaml / stacking_nograph.yaml), which
+# drop it (graph_wavenet needs no swap; mtgnn is dropped -- see the MODELS
+# comment above). Each still registers its run under the plain
+# "ensemble_st"/"stacking" name (that's model.name inside the yaml, not
 # the --model filename).
-for MODEL in "ensemble_st_nograph" "xgb_stack_nograph"; do
+for MODEL in "ensemble_st_nograph" "stacking_nograph"; do
   echo "Launching dataset=${DATASET}, model=${MODEL}"
   python scripts/run_one.py \
     --model "${MODEL}" \
@@ -71,9 +71,8 @@ done
 echo "Building case library for ${DATASET} (${WINDOW})..."
 python scripts/build_case_library.py \
   --dataset "${DATASET}" --window "${WINDOW}" \
-  --models ar_univariate arima ardl rf xgb dlinear rnn lstm patchtst itransformer \
-           timemixer informer autoformer fedformer agcrn graph_wavenet stid staeformer \
-           gman testam ensemble_st xgb_stack \
+  --models dlinear patchtst itransformer timemixer graph_wavenet stid staeformer \
+           gman testam ensemble_st stacking \
   --out-dir "runs/${DATASET}/${WINDOW}/case_library"
 
 echo "Generating report for ${DATASET} (${WINDOW})..."

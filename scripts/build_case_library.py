@@ -69,7 +69,7 @@ from st_numeric_baselines.case_library import iter_scored_runs
 from st_numeric_baselines.experiments.run_discovery import add_runs_root_args, discover_run_dirs, resolve_runs_root
 from st_numeric_baselines.utils.config import load_yaml
 
-# Same 8 sub-models ensemble_st/xgb_stack average/stack over by default --
+# Same 8 sub-models ensemble_st/stacking average/stack over by default --
 # read directly from configs/models/ensemble_st.yaml so this can't silently
 # drift out of sync with it.
 _ensemble_st_cfg = load_yaml(REPO_ROOT / "configs" / "models" / "ensemble_st.yaml")

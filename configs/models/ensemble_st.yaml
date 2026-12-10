@@ -4,7 +4,7 @@ model:
     # Fixed, equal-weight ensemble -- every sub-model is trained with its own
     # defaults (or an override below) on the same data, then predictions are
     # simply averaged. Edit this list to whichever ST baselines you want to
-    # compare against single-model, GC-MoE (learned-router), and xgb_stack
+    # compare against single-model, GC-MoE (learned-router), and stacking
     # (learned-stacking) results. Mixes GNN models (graph batch convention)
     # with plain per-node models (flat batch convention) on purpose -- see
     # models/ensemble_st.py's module docstring for how that's reconciled.
@@ -17,8 +17,14 @@ model:
 
     # If a sub-model already has its own standalone run for this exact
     # dataset/window/task (e.g. run_all.sh runs every model solo before
-    # ensemble_st/xgb_stack, on purpose), reuse that run's checkpoint.pt
+    # ensemble_st/stacking, on purpose), reuse that run's checkpoint.pt
     # instead of training it again from scratch here. Falls back to
     # training from scratch per sub-model if no matching checkpoint is
     # found yet. Set to false to always retrain every sub-model fresh.
     use_pretrained: true
+
+    # fit() still fits/loads every model above, then keeps only the 3 with
+    # the best standalone val-split MAE for the actual average -- a weak
+    # 8th sub-model otherwise just drags the equal-weight mean down. Set
+    # to null to average all of sub_models unfiltered.
+    top_k_experts: 3

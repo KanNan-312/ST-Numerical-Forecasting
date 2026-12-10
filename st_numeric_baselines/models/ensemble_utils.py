@@ -1,5 +1,5 @@
 """Shared helpers for ensemble/meta-learner models (``ensemble_st``,
-``xgb_stack``) that combine a mix of GNN sub-models (this registry's
+``stacking``) that combine a mix of GNN sub-models (this registry's
 ``GraphWindowDataset`` convention: one batch item = all N nodes for one
 time window, batch["x"] is [B,L,N,Dx]) and plain per-node sub-models
 (``WindowDataset`` convention: one batch item = one node's one window,
@@ -17,6 +17,7 @@ from torch.utils.data import DataLoader
 from st_numeric_baselines.bundles.datatypes import ProcBundle
 from st_numeric_baselines.data.graph_dataset import GraphWindowDataset, graph_collate
 from st_numeric_baselines.data.windowing import window_label
+from st_numeric_baselines.metrics.evaluator import evaluate_forecaster, invert_pred_to_raw, raw_target_to_proc
 from st_numeric_baselines.models.base import BaseForecaster
 
 # Batch size used only for the ad hoc val-split feature collection in
@@ -49,7 +50,7 @@ def fit_or_load_submodel(
     own current run, via `run_context` -- see BaseForecaster-adjacent
     `set_run_context`), instead of training it from scratch again. Falls
     back to a fresh `fit()` when `use_pretrained` is False, `run_context`
-    wasn't set (e.g. ensemble_st/xgb_stack used directly from Python, not
+    wasn't set (e.g. ensemble_st/stacking used directly from Python, not
     through run_one.py), or no matching checkpoint is found yet (e.g. this
     sub-model hasn't had its own standalone run in this sweep).
 
@@ -87,6 +88,104 @@ def is_graph_model(model: BaseForecaster) -> bool:
     GNNForecasterBase.fit/setup_graph_dataloaders) -- the same duck-typed
     signal metrics/evaluator.py and case_library.py already key off of."""
     return getattr(model, "_graph_dataloaders", None) is not None
+
+
+def average_predictions_raw(
+    preds_proc: Sequence[torch.Tensor],
+    bundle: ProcBundle,
+    *,
+    device: Optional[torch.device] = None,
+) -> torch.Tensor:
+    """Average a list of sub-models' processed-space predictions in **raw
+    target units**, not processed space -- plain averaging commutes with
+    the pipeline's affine zscore stage but not with its nonlinear log1p
+    stage, so averaging in processed space and inverting once at the end
+    (the previous behavior) is a biased estimate of the raw-space mean
+    (Jensen's inequality), not an equivalent reformulation of it. Used by
+    ``ensemble_st.py``'s equal-weight average.
+
+    Each prediction is inverted to raw space individually
+    (:func:`st_numeric_baselines.metrics.evaluator.invert_pred_to_raw`),
+    averaged there, then re-encoded back to processed space
+    (:func:`...raw_target_to_proc`) so the shared evaluate_forecaster/
+    case_library machinery's own, single, outer inversion of whatever
+    ``predict_batch`` returns recovers exactly this raw average.
+    """
+    if not preds_proc:
+        raise ValueError("average_predictions_raw: preds_proc must be non-empty")
+    raws = [invert_pred_to_raw(bundle, p) for p in preds_proc]  # each [B,H]
+    raw_avg = np.mean(np.stack(raws, axis=0), axis=0)  # [B,H]
+    out = raw_target_to_proc(bundle, raw_avg)
+    if device is not None:
+        out = out.to(device)
+    return out
+
+
+@torch.no_grad()
+def select_top_k_experts(
+    fitted: Sequence[BaseForecaster],
+    fitted_names: Sequence[str],
+    bundle: ProcBundle,
+    *,
+    k: int,
+    device: Optional[torch.device] = None,
+    verbose: bool = True,
+) -> Tuple[List[BaseForecaster], List[str], Dict[str, Any]]:
+    """Rank already-fitted sub-models by their own standalone val-split raw
+    MAE (:func:`st_numeric_baselines.metrics.evaluator.evaluate_forecaster`)
+    and keep only the best ``k``, preserving their original relative order
+    (so downstream code that assumes e.g. ``fitted_names[0]`` is stable
+    across a run isn't surprised). Selection is purely by each sub-model's
+    own solo accuracy -- it does NOT account for how well a pair/triple
+    complements each other (no combinatorial search over subsets), which
+    is the standard, cheap approximation this kind of expert-pruning uses.
+
+    Returns ``(kept_fitted, kept_names, selection_info)`` -- the third
+    element is a plain dict recording exactly how the pick was made (every
+    candidate's val MAE, ranked, plus which ones were kept), meant to be
+    stashed on the caller (as e.g. ``self.expert_selection``) so
+    ``experiments.sweep.run_one_cfg`` can fold it straight into the run's
+    own saved/printed output -- this is the mechanism being used to pick,
+    so its own evidence should be logged, not just acted on silently.
+
+    A no-op (returns the input unchanged, with a ``"note"`` instead of a
+    ranking in ``selection_info``, since none was computed) when
+    ``k >= len(fitted)``.
+    """
+    if k <= 0:
+        raise ValueError(f"top_k_experts must be >= 1, got {k}")
+    if k >= len(fitted):
+        return (
+            list(fitted),
+            list(fitted_names),
+            {
+                "top_k": k,
+                "ranked_by_val_mae": None,
+                "selected": list(fitted_names),
+                "note": f"top_k_experts={k} >= {len(fitted)} candidates; kept all, no ranking needed",
+            },
+        )
+
+    scored = []
+    for name, sub in zip(fitted_names, fitted):
+        result = evaluate_forecaster(sub, bundle, split="val", device=device)
+        scored.append((result.mae, name, sub))
+        if verbose:
+            print(f"[top_k_experts] {name}: val mae={result.mae:.4f}")
+
+    ranked = sorted(scored, key=lambda t: t[0])
+    keep_names = {name for _, name, _ in ranked[:k]}
+    if verbose:
+        print(f"[top_k_experts] keeping top {k} of {len(fitted)}: {[n for _, n, _ in ranked[:k]]}")
+
+    kept_fitted = [sub for name, sub in zip(fitted_names, fitted) if name in keep_names]
+    kept_names = [name for name in fitted_names if name in keep_names]
+    selection_info = {
+        "top_k": k,
+        "ranked_by_val_mae": [{"model": name, "val_mae": float(mae)} for mae, name, _ in ranked],
+        "selected": kept_names,
+    }
+    return kept_fitted, kept_names, selection_info
 
 
 def adapt_batch_for_submodel(sub: BaseForecaster, batch: Dict[str, Any]) -> Dict[str, Any]:

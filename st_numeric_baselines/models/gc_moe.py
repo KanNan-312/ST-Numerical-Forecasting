@@ -8,7 +8,7 @@ Confirmed from source (``src/moe_model.py``'s ``GraphConditionedExpertRouter``
 models — this registry reuses an already-trained standalone run's
 checkpoint for each expert when one exists (same dataset/window/task,
 ``use_pretrained=True`` by default — see ``ensemble_utils.fit_or_load_submodel``,
-the same mechanism ``ensemble_st.py``/``xgb_stack.py`` use), falling back to
+the same mechanism ``ensemble_st.py``/``stacking.py`` use), falling back to
 training that expert from scratch via its own ``fit()`` otherwise, then
 freezes every parameter regardless of which path it came from. A small
 ("~17K param", per the paper) **router** combines a
