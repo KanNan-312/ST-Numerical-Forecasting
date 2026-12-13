@@ -1,14 +1,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 import torch
 from tqdm import tqdm
 
 from st_numeric_baselines.bundles.datatypes import ProcBundle
-from st_numeric_baselines.models.base import BaseForecaster
+
+# BaseForecaster is only used in a type annotation below (stringified at
+# runtime by `from __future__ import annotations`) -- importing it for real
+# would force this module to trigger a full `models` package import, and
+# several models (ensemble_st, stacking, gc_moe, via ensemble_utils) import
+# *from this module*, so doing that eagerly is a circular import whenever
+# something touches st_numeric_baselines.metrics before st_numeric_baselines.models
+# (e.g. `from st_numeric_baselines.metrics.evaluator import evaluate_forecaster`
+# as the first import in a fresh process) -- see models/ensemble_utils.py's
+# own note next to its evaluator import.
+if TYPE_CHECKING:
+    from st_numeric_baselines.models.base import BaseForecaster
 
 
 def _to_numpy(x: Any) -> np.ndarray:

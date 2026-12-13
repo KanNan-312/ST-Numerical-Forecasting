@@ -17,6 +17,12 @@ from torch.utils.data import DataLoader
 from st_numeric_baselines.bundles.datatypes import ProcBundle
 from st_numeric_baselines.data.graph_dataset import GraphWindowDataset, graph_collate
 from st_numeric_baselines.data.windowing import window_label
+# metrics/evaluator.py only imports BaseForecaster under TYPE_CHECKING (not
+# at runtime) specifically so this import can exist here without creating a
+# circular import: metrics.evaluator -> (full models package init) ->
+# models.ensemble_st -> models.ensemble_utils -> metrics.evaluator again,
+# while metrics.evaluator is still mid-import. Keep that TYPE_CHECKING
+# guard in place if you touch either side of this import.
 from st_numeric_baselines.metrics.evaluator import evaluate_forecaster, invert_pred_to_raw, raw_target_to_proc
 from st_numeric_baselines.models.base import BaseForecaster
 
