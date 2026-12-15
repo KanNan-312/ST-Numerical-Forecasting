@@ -182,6 +182,12 @@ def _iter_instance_forecasts(
             "forecast_end": dates[end_idx],
         }
 
+    # Same optional duck-typed reset hook as metrics.evaluator.evaluate_forecaster
+    # -- see its own comment for why a stateful online/test-time model needs
+    # this called before each split's predict_batch loop starts.
+    if hasattr(model, "on_split_start"):
+        model.on_split_start(split)
+
     graph_dls = getattr(model, "_graph_dataloaders", None)
     is_gnn = bool(graph_dls and split in graph_dls)
 

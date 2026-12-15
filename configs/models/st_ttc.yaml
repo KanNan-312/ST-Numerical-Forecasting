@@ -1,0 +1,26 @@
+model:
+  name: st_ttc
+  hparams:
+    # Which single registered model to wrap and calibrate -- see
+    # models/st_ttc.py's module docstring. Unlike ensemble_st/stacking/
+    # timefuse, this wraps exactly one base model, not a list. Left unset
+    # (null) so it auto-picks whichever of base_model_candidates validates
+    # best on this dataset (select_best_base_model), rather than defaulting
+    # to one fixed model regardless of fit. Set an explicit name here to
+    # force a specific wrapped model instead.
+    base_model: null
+    base_model_candidates: [dcrnn, stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    base_model_hparams: {}
+
+    # If the wrapped base_model already has its own standalone run for
+    # this exact dataset/window/task, reuse that run's checkpoint.pt
+    # instead of training it again from scratch here -- same mechanism as
+    # ensemble_st.yaml's use_pretrained.
+    use_pretrained: true
+
+    # Frequency-domain calibrator hyperparameters -- confirmed from source:
+    # 4 contiguous frequency-bin groups, each with a zero-initialized
+    # per-node (amp_offset, phase_offset) pair, updated via one Adam step
+    # per evicted queue item.
+    n_groups: 4
+    calib_lr: 0.0001

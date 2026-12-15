@@ -1,0 +1,26 @@
+model:
+  name: timefuse
+  hparams:
+    # Per-sample learned fusion -- see models/timefuse.py's module docstring.
+    # Same sub_models list as ensemble_st/stacking's default, so all three
+    # are directly comparable (fixed average vs. one globally-fixed learned
+    # combiner vs. a combiner that varies per input window).
+    sub_models: [dcrnn, stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    sub_model_hparams: {}
+    use_pretrained: true
+
+    # Same option as ensemble_st.yaml/stacking.yaml -- keep only the 3
+    # sub-models with the best standalone val-split MAE before fusor
+    # training. Logged under "expert_selection" in this run's metrics.json.
+    top_k_experts: 3
+
+    # MixLoss weighting between mse (0.0) and mae (1.0) -- confirmed
+    # verbatim formula from source, default matches the repo's own.
+    mae_ratio: 0.5
+
+    # Fusor (single Linear+softmax layer) training hyperparameters.
+    fusor_lr: 0.001
+    fusor_weight_decay: 0.0
+    fusor_epochs: 200
+    fusor_patience: 20
+    fusor_val_frac: 0.15

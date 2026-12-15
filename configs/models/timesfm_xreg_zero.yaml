@@ -2,7 +2,20 @@ model:
   name: timesfm_xreg_zero
   hparams:
     repo_id: google/timesfm-1.0-200m-pytorch
-    infer_batch_size: 64
+    # infer_batch_size is left unset (None): TimesFMXRegForecaster then
+    # auto-sizes its internal compiled forecast_with_covariates() batching
+    # from dataloader.batch_size below (times Dy, the number of target
+    # columns, usually 1) -- there's nothing to batch beyond what one
+    # predict_batch call receives anyway. Only set infer_batch_size
+    # explicitly if you want a ceiling *smaller* than dataloader.batch_size
+    # (e.g. to protect the model's own GPU memory).
 
 dataloader:
+  # 256, a bit more conservative than the plain timesfm_zero's 512 --
+  # XReg additionally carries a full covariate array per series per call
+  # (forecast_with_covariates), so per-sample memory is higher. Reasoned
+  # estimate for a ~20GB GPU, not benchmarked on real hardware (this
+  # environment has no GPU to test against). If this OOMs, halve it and
+  # retry; if there's headroom to spare, it can likely go higher.
+  batch_size: 256
   pad_to: 32

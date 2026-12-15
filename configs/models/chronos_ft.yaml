@@ -2,9 +2,26 @@ model:
   name: chronos_ft
   hparams:
     model_id: amazon/chronos-t5-small
-    infer_batch_size: 128
+    # infer_batch_size is left unset (None): ChronosForecaster then
+    # auto-sizes its internal predict_quantiles() batching from
+    # dataloader.batch_size below (times Dy, the number of target
+    # columns, usually 1) -- there's nothing to batch beyond what one
+    # predict_batch call receives anyway. Only set infer_batch_size
+    # explicitly if you want a ceiling *smaller* than dataloader.batch_size
+    # (e.g. to protect the model's own GPU memory).
     point: median
-    max_calib_batches: 200
+    # max_calib_batches * dataloader.batch_size = total calibration sample
+    # count (_fit_calibrator's loop). Lowered from 200 to keep that total
+    # (~3200 samples) roughly the same now that batch_size jumped
+    # 128->1024 -- leaving it at 200 would mean ~200k calibration samples,
+    # 8x more fit-time work for the one-time calibrator fit with no real
+    # benefit.
+    max_calib_batches: 25
 dataloader:
-  batch_size: 16
+  # 1024 -- chronos-t5-small is a ~46M-param model, much lighter than
+  # TimesFM/Chronos-2, so at inference (no gradients) a ~20GB GPU should
+  # have plenty of headroom even at this size. Reasoned estimate, not
+  # benchmarked on real hardware (this environment has no GPU to test
+  # against). If this OOMs, halve it and retry.
+  batch_size: 1024
   pad_to: 32

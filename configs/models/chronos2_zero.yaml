@@ -2,7 +2,20 @@ model:
   name: chronos2_zero
   hparams:
     model_id: amazon/chronos-2
-    infer_batch_size: 128
+    # infer_batch_size is left unset (None): Chronos2 then auto-sizes its
+    # internal predict_df() batching from dataloader.batch_size below
+    # (times Dy, always 1 for this wrapper) -- there's nothing to batch
+    # beyond what one predict_batch call receives anyway. Only set
+    # infer_batch_size explicitly if you want a ceiling *smaller* than
+    # dataloader.batch_size (e.g. to protect the model's own GPU memory).
     point: median
-    cross_learning: false 
+    cross_learning: false
     context_length: null
+dataloader:
+  # 512 -- Chronos-2's exact parameter count isn't confirmed here, but it's
+  # architecturally heavier than chronos-t5-small (multivariate/covariate
+  # support, joint-forecast machinery), so kept a notch below plain
+  # Chronos-1's 1024. Reasoned estimate for a ~20GB GPU at inference (no
+  # gradients), not benchmarked on real hardware (this environment has no
+  # GPU to test against). If this OOMs, halve it and retry.
+  batch_size: 512

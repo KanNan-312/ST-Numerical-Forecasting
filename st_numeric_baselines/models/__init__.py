@@ -66,6 +66,21 @@ from .stacking import StackingForecaster  # noqa: F401
 # frozen pretrained experts + trained graph-conditioned router
 from .gc_moe import GCMoEForecaster  # noqa: F401
 
+# per-sample learned fusion (meta-feature-conditioned softmax weights) over
+# the same kind of sub-model list -- unlike stacking's single globally-fixed
+# combiner, the fusion weights vary per input window
+from .timefuse import TimeFuseForecaster  # noqa: F401
+
+# frozen single base model + an online, frequency-domain per-node
+# calibrator learned purely from the test-time error stream (no separate
+# training phase for the calibrator at all)
+from .st_ttc import STTTCForecaster  # noqa: F401
+
+# frozen single base model + a shared, online black-box residual adapter
+# with Boltzmann-confidence blending, learned purely from the test-time
+# error stream
+from .orca import ORCAForecaster  # noqa: F401
+
 # optional foundation-model wrappers
 from .foundation.timesfm import TimesFMZeroForecaster, TimesFMCalibratedForecaster, TimesFMFullFineTuneForecaster  
 from .foundation.chronos import ChronosZeroForecaster, ChronosCalibratedForecaster, ChronosFullFineTuneForecaster 

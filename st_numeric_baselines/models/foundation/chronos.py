@@ -14,6 +14,23 @@ from st_numeric_baselines.models.registry import register
 from .calibration import AffineCalibrator, fit_affine_calibrator
 
 
+def _effective_infer_batch_size(bundle: ProcBundle, infer_batch_size: Optional[int], dy: int) -> int:
+    """How many flattened per-series windows to submit in one call to the
+    underlying Chronos/Chronos-2 API. Defaults to whatever the data
+    pipeline already delivers in a single predict_batch call (the train
+    dataloader's own batch_size * dy, dy = number of target columns) --
+    there's nothing to chunk beyond that in one call anyway, since
+    predict_batch never accumulates across dataloader batches. Pass an
+    explicit infer_batch_size only to cap this *below* that (e.g. to
+    protect the model's own GPU memory); a value at or above it is
+    clamped back down to avoid recreating the "set this number bigger
+    than the dataloader can ever deliver" confusion this replaced."""
+    base = int(bundle.dataloaders["train"].batch_size) * max(1, int(dy))
+    if infer_batch_size is None:
+        return base
+    return min(int(infer_batch_size), base)
+
+
 def _require_pandas():
     try:
         import pandas as pd  # type: ignore
@@ -142,13 +159,13 @@ class _ChronosBase(BaseForecaster):
         self,
         *,
         model_id: str = "amazon/chronos-t5-small",
-        infer_batch_size: int = 128,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         calibrate: bool = False,
         max_calib_batches: Optional[int] = 200,
     ) -> None:
         self.model_id = str(model_id)
-        self.infer_batch_size = int(infer_batch_size)
+        self.infer_batch_size = None if infer_batch_size is None else int(infer_batch_size)
         self.point_cfg = _ChronosPointConfig(point=str(point))
         self.calibrate = bool(calibrate)
         self.max_calib_batches = None if max_calib_batches is None else int(max_calib_batches)
@@ -160,6 +177,7 @@ class _ChronosBase(BaseForecaster):
         self._y2x_idx: Optional[List[int]] = None
         self._calibrator: Optional[AffineCalibrator] = None
         self._device: Optional[torch.device] = None
+        self._eff_infer_batch_size: Optional[int] = None
 
     def fit(self, bundle: ProcBundle, *, device: Optional[torch.device] = None) -> None:
         self._device = device
@@ -169,6 +187,7 @@ class _ChronosBase(BaseForecaster):
         x_cols = list(bundle.x_cols)
         y_cols = list(bundle.y_cols)
         self._y2x_idx = [x_cols.index(c) for c in y_cols]
+        self._eff_infer_batch_size = _effective_infer_batch_size(bundle, self.infer_batch_size, len(self._y2x_idx))
 
         self._pipe = _load_chronos_pipeline(model_id=self.model_id, device=device)
 
@@ -197,9 +216,10 @@ class _ChronosBase(BaseForecaster):
         ctx_flat = ctx_y.permute(0, 2, 1).contiguous().view(B * Dy, seq_len)
         ctx_flat = ctx_flat.to(dtype=torch.float32, device=torch.device("cpu"))
 
+        assert self._eff_infer_batch_size is not None
         preds: List[torch.Tensor] = []
-        for s in range(0, ctx_flat.shape[0], self.infer_batch_size):
-            chunk = ctx_flat[s : s + self.infer_batch_size]
+        for s in range(0, ctx_flat.shape[0], self._eff_infer_batch_size):
+            chunk = ctx_flat[s : s + self._eff_infer_batch_size]
             q, mean = self._pipe.predict_quantiles(
                 chunk,
                 prediction_length=self._pred_len,
@@ -263,6 +283,7 @@ class _ChronosBase(BaseForecaster):
             "seq_len": self._seq_len,
             "y2x_idx": self._y2x_idx,
             "calibrator": self._calibrator,
+            "eff_infer_batch_size": self._eff_infer_batch_size,
         }
 
     def _restore_checkpoint_state(self, state: Dict[str, Any]) -> None:
@@ -270,6 +291,10 @@ class _ChronosBase(BaseForecaster):
         self._seq_len = state.get("seq_len")
         self._y2x_idx = state.get("y2x_idx")
         self._calibrator = state.get("calibrator")
+        # Fall back to the explicit hparam (or, if that's also None, the
+        # pre-auto-sizing default) -- load_checkpoint has no bundle to
+        # recompute this from, unlike fit().
+        self._eff_infer_batch_size = state.get("eff_infer_batch_size") or self.infer_batch_size or 128
 
     def save_checkpoint(self, path: Union[str, Path]) -> None:
         p = Path(path)
@@ -297,7 +322,7 @@ class ChronosZeroForecaster(_ChronosBase):
         self,
         *,
         model_id: str = "amazon/chronos-t5-small",
-        infer_batch_size: int = 128,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
     ) -> None:
         super().__init__(
@@ -319,7 +344,7 @@ class ChronosCalibratedForecaster(_ChronosBase):
         self,
         *,
         model_id: str = "amazon/chronos-t5-small",
-        infer_batch_size: int = 128,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         max_calib_batches: Optional[int] = 200,
     ) -> None:
@@ -353,7 +378,7 @@ class ChronosFullFineTuneForecaster(_ChronosBase):
         self,
         *,
         model_id: str = "amazon/chronos-t5-small",
-        infer_batch_size: int = 128,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         # fine-tune hparams
         ft_lr: float = 1e-5,
@@ -548,22 +573,52 @@ def _pick_value_col(pred_df: Any, *, point: str) -> Any:
 
 
 class _Chronos2Base(BaseForecaster):
+    """Chronos-2 wrapper.
+
+    ``cross_learning`` (confirmed from the installed ``chronos-forecasting``
+    package's own ``Chronos2Pipeline.predict_df`` docstring): this is
+    Chronos-2's real "joint mode" -- when True, every row in the batch's
+    long-format DataFrame (i.e. every node/series this wrapper's
+    ``predict_batch`` puts into one ``context_df``, see below) is forecast
+    *jointly*, with the model sharing information across all of them in one
+    pass, instead of forecasting each one fully independently. Per the
+    library's own docs: it does not always improve accuracy (test it per
+    dataset), and its own technical report used a batch size around 100 for
+    best results -- for that, set ``dataloader.batch_size`` (in the model's
+    own config) to ~100 rather than tuning ``infer_batch_size`` here, since
+    the latter can never exceed what one ``predict_batch`` call actually
+    receives anyway (see ``_effective_infer_batch_size`` above).
+    ``infer_batch_size`` is forwarded to ``predict_df``'s own ``batch_size``
+    (see ``_pipe_predict_df``), which already internally chunks however
+    many rows ``predict_batch`` hands it in one ``context_df`` -- so this is
+    unrelated to, and does not need, any outer Python-level batching loop
+    the way ``_ChronosBase``/``_TimesFMBase`` need (those call a lower-level
+    point-forecast API with no DataFrame-batching of its own).
+    """
+
     name: str = "chronos2"
 
     def __init__(
         self,
         *,
         model_id: str = "amazon/chronos-2",
-        infer_batch_size: int = 100,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         cross_learning: bool = False,
+        context_length: Optional[int] = None,
         calibrate: bool = False,
         max_calib_batches: Optional[int] = 200,
     ) -> None:
         self.model_id = str(model_id)
-        self.infer_batch_size = int(infer_batch_size)
+        self.infer_batch_size = None if infer_batch_size is None else int(infer_batch_size)
         self.point_cfg = _ChronosPointConfig(point=str(point))
         self.cross_learning = bool(cross_learning)
+        # Forwarded to predict_df's own context_length param (max context the
+        # model actually uses at inference) -- None keeps the pipeline's
+        # default. This attribute previously didn't exist at all, so the
+        # context_length hparam already present in chronos2_zero.yaml was
+        # being silently dropped by hparams.apply_hparams's hasattr() guard.
+        self.context_length = None if context_length is None else int(context_length)
         self.calibrate = bool(calibrate)
         self.max_calib_batches = None if max_calib_batches is None else int(max_calib_batches)
 
@@ -576,6 +631,7 @@ class _Chronos2Base(BaseForecaster):
         self._target_col: Optional[str] = None
         self._calibrator: Optional[AffineCalibrator] = None
         self._device: Optional[torch.device] = None
+        self._eff_infer_batch_size: Optional[int] = None
 
     def fit(self, bundle: ProcBundle, *, device: Optional[torch.device] = None) -> None:
         self._device = device
@@ -597,6 +653,7 @@ class _Chronos2Base(BaseForecaster):
                 f"target {self._target_col!r} must be present in x_cols for Chronos-2 DataFrame API"
             )
 
+        self._eff_infer_batch_size = _effective_infer_batch_size(bundle, self.infer_batch_size, 1)
         self._pipe = _load_chronos2_pipeline(model_id=self.model_id, device=device)
 
         if self.calibrate:
@@ -647,9 +704,10 @@ class _Chronos2Base(BaseForecaster):
             kwargs["quantile_probs"] = q
 
         # inference batch size
+        assert self._eff_infer_batch_size is not None
         for nm in ("batch_size", "inference_batch_size", "infer_batch_size"):
             if nm in params:
-                kwargs[nm] = int(self.infer_batch_size)
+                kwargs[nm] = int(self._eff_infer_batch_size)
                 break
 
         # Some versions allow specifying id/time column names
@@ -669,6 +727,9 @@ class _Chronos2Base(BaseForecaster):
 
         if "cross_learning" in params:
             kwargs["cross_learning"] = bool(self.cross_learning)
+
+        if self.context_length is not None and "context_length" in params:
+            kwargs["context_length"] = int(self.context_length)
 
         if "validate_inputs" in params:
             kwargs["validate_inputs"] = True
@@ -874,6 +935,7 @@ class _Chronos2Base(BaseForecaster):
             "y_cols": self._y_cols,
             "target_col": self._target_col,
             "calibrator": self._calibrator,
+            "eff_infer_batch_size": self._eff_infer_batch_size,
         }
 
     def _restore_checkpoint_state(self, state: Dict[str, Any]) -> None:
@@ -883,6 +945,10 @@ class _Chronos2Base(BaseForecaster):
         self._y_cols = state.get("y_cols")
         self._target_col = state.get("target_col")
         self._calibrator = state.get("calibrator")
+        # Fall back to the explicit hparam (or, if that's also None, the
+        # pre-auto-sizing default) -- load_checkpoint has no bundle to
+        # recompute this from, unlike fit().
+        self._eff_infer_batch_size = state.get("eff_infer_batch_size") or self.infer_batch_size or 100
 
     def save_checkpoint(self, path: Union[str, Path]) -> None:
         p = Path(path)
@@ -910,15 +976,17 @@ class Chronos2ZeroForecaster(_Chronos2Base):
         self,
         *,
         model_id: str = "amazon/chronos-2",
-        infer_batch_size: int = 100,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         cross_learning: bool = False,
+        context_length: Optional[int] = None,
     ) -> None:
         super().__init__(
             model_id=model_id,
             infer_batch_size=infer_batch_size,
             point=point,
             cross_learning=cross_learning,
+            context_length=context_length,
             calibrate=False,
         )
 
@@ -933,9 +1001,10 @@ class Chronos2CalibratedForecaster(_Chronos2Base):
         self,
         *,
         model_id: str = "amazon/chronos-2",
-        infer_batch_size: int = 100,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         cross_learning: bool = False,
+        context_length: Optional[int] = None,
         max_calib_batches: Optional[int] = 200,
     ) -> None:
         super().__init__(
@@ -943,6 +1012,7 @@ class Chronos2CalibratedForecaster(_Chronos2Base):
             infer_batch_size=infer_batch_size,
             point=point,
             cross_learning=cross_learning,
+            context_length=context_length,
             calibrate=True,
             max_calib_batches=max_calib_batches,
         )
@@ -968,9 +1038,10 @@ class Chronos2FullFineTuneForecaster(_Chronos2Base):
         self,
         *,
         model_id: str = "amazon/chronos-2",
-        infer_batch_size: int = 100,
+        infer_batch_size: Optional[int] = None,
         point: str = "median",
         cross_learning: bool = False,
+        context_length: Optional[int] = None,
         # fit(...) hyperparameters
         ft_mode: str = "lora",
         ft_lr: float = 1e-5,
@@ -985,6 +1056,7 @@ class Chronos2FullFineTuneForecaster(_Chronos2Base):
             infer_batch_size=infer_batch_size,
             point=point,
             cross_learning=cross_learning,
+            context_length=context_length,
             calibrate=False,
         )
         self.ft_cfg = _Chronos2FTConfig(

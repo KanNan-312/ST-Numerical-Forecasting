@@ -1,0 +1,35 @@
+model:
+  name: orca
+  hparams:
+    # Which single registered model to wrap -- see models/orca.py's module
+    # docstring. Wraps exactly one base model, not a list. Left unset
+    # (null) so it auto-picks whichever of base_model_candidates validates
+    # best on this dataset (select_best_base_model), rather than defaulting
+    # to one fixed model regardless of fit. Set an explicit name here to
+    # force a specific wrapped model instead.
+    base_model: null
+    base_model_candidates: [dcrnn, stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    base_model_hparams: {}
+    use_pretrained: true
+
+    # Adapter architecture (confirmed from source -- see module docstring).
+    num_blocks: 2
+    hidden: 128
+    dropout: 0.1
+
+    # Replay buffer / optimizer, scaled down from the paper's own large-
+    # scale defaults (buffer 3000, batch 256) to fit this benchmark's much
+    # smaller per-run window counts -- see module docstring point 3.
+    buffer_size: 256
+    batch_size: 32
+    age_decay_alpha: 0.01
+    first_cycle_epochs: 10
+    cycle_steps: 5
+    opt_lr: 0.0001
+    opt_weight_decay: 0.00001
+    grad_clip: 1.0
+    l1_coef: 0.001
+
+    # Boltzmann router (confirmed exact formula from source).
+    ema_alpha: 0.2
+    tau: 0.1

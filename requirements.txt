@@ -24,3 +24,8 @@ h5py
 
 # Foundation-model wrappers (models/foundation/) -- install separately as needed:
 #   transformers, chronos-forecasting, timesfm (2.5)
+
+# Optional: timefuse's statistical/temporal meta-features (ACF, ADF
+# stationarity test, skew/kurtosis of the window and its power spectrum).
+scipy
+statsmodels

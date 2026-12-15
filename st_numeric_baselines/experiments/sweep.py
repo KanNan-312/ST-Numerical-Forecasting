@@ -336,4 +336,11 @@ def run_one_cfg(
     expert_selection = getattr(model, "expert_selection", None)
     if expert_selection is not None:
         out["expert_selection"] = expert_selection
+
+    # st_ttc/orca's auto base_model selection evidence (same duck-typed,
+    # opt-in pattern as expert_selection above) -- which single base model
+    # was picked when base_model was left unset, and why.
+    base_model_selection = getattr(model, "base_model_selection", None)
+    if base_model_selection is not None:
+        out["base_model_selection"] = base_model_selection
     return out

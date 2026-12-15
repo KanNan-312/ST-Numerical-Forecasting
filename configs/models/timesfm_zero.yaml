@@ -2,7 +2,17 @@ model:
   name: timesfm_zero
   hparams:
     repo_id: google/timesfm-2.5-200m-pytorch
-    infer_batch_size: 64
+    # infer_batch_size is left unset (None): TimesFMForecaster then
+    # auto-sizes its internal compiled forecast() batching from
+    # dataloader.batch_size below (times Dy, the number of target
+    # columns, usually 1) -- there's nothing to batch beyond what one
+    # predict_batch call receives anyway. Only set infer_batch_size
+    # explicitly if you want a ceiling *smaller* than dataloader.batch_size
+    # (e.g. to protect the model's own GPU memory).
 dataloader:
-  batch_size: 16
+  # 512 is a reasoned estimate for a ~20GB GPU at inference (no gradients,
+  # so no optimizer-state/backward-activation memory) on a 200M-param
+  # transformer -- not benchmarked on real hardware (this environment has
+  # no GPU to test against). If this OOMs, halve it and retry.
+  batch_size: 512
   pad_to: 32

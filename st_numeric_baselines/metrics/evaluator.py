@@ -225,6 +225,17 @@ def evaluate_forecaster(
     if split not in ("train", "val", "test"):
         raise ValueError("split must be one of: train/val/test")
 
+    # Optional duck-typed hook (same opt-in pattern as set_run_context,
+    # setup_graph_dataloaders, expert_selection): a stateful online/test-time
+    # model (e.g. st_ttc.py, tafas.py) can reset its own online state here so
+    # every split's evaluation starts from a clean slate, independent of
+    # which splits were evaluated earlier on this same model instance (this
+    # function itself is called for val before test in
+    # experiments.sweep.run_one_cfg) or how many times. No-op for every
+    # other model in this registry.
+    if hasattr(model, "on_split_start"):
+        model.on_split_start(split)
+
     # GNN models store their own graph-structured dataloaders; fall back to
     # the standard per-ZIP dataloader for all other model families.
     _graph_dls = getattr(model, "_graph_dataloaders", None)

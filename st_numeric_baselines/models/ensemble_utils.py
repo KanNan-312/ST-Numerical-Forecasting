@@ -194,6 +194,46 @@ def select_top_k_experts(
     return kept_fitted, kept_names, selection_info
 
 
+def select_best_base_model(
+    candidates: Sequence[str],
+    *,
+    instantiate: Callable[[str], BaseForecaster],
+    bundle: ProcBundle,
+    device: torch.device,
+    use_pretrained: bool,
+    run_context: Optional[Dict[str, Any]],
+) -> Tuple[BaseForecaster, str, Dict[str, Any]]:
+    """Fit/load every candidate in ``candidates`` and keep the single one
+    with the best standalone val-split MAE (via :func:`select_top_k_experts`
+    with ``k=1``). Used by single-base-model wrappers (``st_ttc.py``,
+    ``orca.py``) to auto-pick ``base_model`` when it's left unset, instead
+    of defaulting to one arbitrarily-chosen model regardless of how well it
+    actually validates on this dataset.
+
+    Returns ``(chosen_model, chosen_name, selection_info)`` -- stash
+    ``selection_info`` on the caller (as e.g. ``self.base_model_selection``)
+    so ``experiments.sweep.run_one_cfg`` folds it into the run's own saved
+    output, same convention as ``select_top_k_experts``'s own
+    ``selection_info``.
+    """
+    fitted: List[BaseForecaster] = []
+    names: List[str] = []
+    for name in candidates:
+        sub, _ = fit_or_load_submodel(
+            name,
+            instantiate=instantiate,
+            bundle=bundle,
+            device=device,
+            use_pretrained=use_pretrained,
+            run_context=run_context,
+        )
+        fitted.append(sub)
+        names.append(name)
+
+    kept_fitted, kept_names, selection_info = select_top_k_experts(fitted, names, bundle, k=1, device=device)
+    return kept_fitted[0], kept_names[0], selection_info
+
+
 def adapt_batch_for_submodel(sub: BaseForecaster, batch: Dict[str, Any]) -> Dict[str, Any]:
     """Reshape a graph-shaped batch (`x`: [B,L,N,Dx], `y`: [B*N,H,Dy]) into
     the flat per-row view a non-graph sub-model's `predict_batch` expects
@@ -227,7 +267,8 @@ def collect_stacking_features(
     *,
     split: str,
     device: Optional[torch.device] = None,
-) -> Tuple[np.ndarray, np.ndarray]:
+    return_keys: bool = False,
+) -> Union[Tuple[np.ndarray, np.ndarray], Tuple[np.ndarray, np.ndarray, List[Tuple[str, int]]]]:
     """Run every (already-fitted) sub-model over `split` and align their
     per-point predictions by (zipcode, t_pred_start), independent of
     whether each sub-model uses the graph dataloader (one batch = all N
@@ -238,7 +279,12 @@ def collect_stacking_features(
     (zipcode, t0) pair, e.g. WindowDataset's own NaN filtering: only keys
     every sub_model actually produced end up in the output).
 
-    Returns ``(X[n, H, M, Dy], Y[n, H, Dy])`` where ``M = len(sub_models)``.
+    Returns ``(X[n, H, M, Dy], Y[n, H, Dy])`` where ``M = len(sub_models)``,
+    or ``(X, Y, keys_sorted)`` when ``return_keys=True`` -- the exact
+    ``(zipcode, t_pred_start)`` key each row ``i`` came from, in the same
+    order as ``X``/``Y``'s rows, for a caller that needs to align a
+    separately-collected per-sample feature (e.g. ``timefuse.py``'s
+    per-window meta-features) with these same rows.
     """
     pred_len = int(bundle.raw.spec.pred_len)
     seq_len = int(bundle.raw.spec.seq_len)
@@ -300,4 +346,6 @@ def collect_stacking_features(
         Y[i] = true_by_key[key]
         for j, name in enumerate(sub_names):
             X[i, :, j, :] = preds_by_model[name][key]
+    if return_keys:
+        return X, Y, keys_sorted
     return X, Y

@@ -14,6 +14,24 @@ from st_numeric_baselines.models.registry import register
 from .calibration import AffineCalibrator, fit_affine_calibrator
 
 
+def _effective_infer_batch_size(bundle: ProcBundle, infer_batch_size: Optional[int], dy: int) -> int:
+    """How many flattened per-series windows to submit in one call to the
+    underlying TimesFM API. Defaults to whatever the data pipeline already
+    delivers in a single predict_batch call (the train dataloader's own
+    batch_size * dy, dy = number of target columns) -- there's nothing to
+    chunk beyond that in one call anyway, since predict_batch never
+    accumulates across dataloader batches. Pass an explicit
+    infer_batch_size only to cap this *below* that (e.g. to protect the
+    model's own GPU memory during its compiled forward pass); a value at
+    or above it is clamped back down to avoid recreating the "set this
+    number bigger than the dataloader can ever deliver" confusion this
+    replaced -- see this module's git history / PR for the full story."""
+    base = int(bundle.dataloaders["train"].batch_size) * max(1, int(dy))
+    if infer_batch_size is None:
+        return base
+    return min(int(infer_batch_size), base)
+
+
 @dataclass
 class _TimesFMForecastFn:
     api: str
@@ -152,9 +170,24 @@ def _load_timesfm(
     # Prefer the newer 2.5 API if present.
     model = timesfm.TimesFM_2p5_200M_torch.from_pretrained(repo_id)
 
+    # per_core_batch_size defaults to 1 in timesfm's own ForecastConfig
+    # dataclass. compile() sets global_batch_size = per_core_batch_size *
+    # device_count (confirmed from timesfm_2p5_base.py), and forecast()
+    # then walks `inputs` in chunks of exactly that size, decoding each
+    # chunk as one batched call -- so leaving this at the library default
+    # of 1 means every series in `inputs` (e.g. every node of a
+    # spatio-temporal dataset, since predict_batch flattens [B,Dy] into
+    # B*Dy independent series) is decoded through the 200M-parameter
+    # transformer ONE AT A TIME, sequentially, no matter how big a chunk
+    # `infer_batch_size` hands to forecast(). Setting per_core_batch_size
+    # to infer_batch_size makes each already-assembled Python-side chunk
+    # become one real batched forward pass instead -- this is the actual
+    # fix for "TimesFM is too slow on many-node ST data", not an
+    # architectural limitation of the model itself.
     cfg = timesfm.ForecastConfig(
         max_context=1024,
         max_horizon=max(16, int(pred_len)),
+        per_core_batch_size=max(1, int(infer_batch_size)),
         normalize_inputs=True,
         use_continuous_quantile_head=False,
         force_flip_invariance=True,
@@ -162,10 +195,7 @@ def _load_timesfm(
         fix_quantile_crossing=True,
     )
 
-    try:
-        model.compile(cfg)
-    except Exception:
-        pass
+    model.compile(cfg)
 
     if device is not None and hasattr(model, "to"):
         try:
@@ -190,12 +220,12 @@ class _TimesFMBase(BaseForecaster):
         self,
         *,
         repo_id: str = "google/timesfm-2.5-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         calibrate: bool = False,
         max_calib_batches: Optional[int] = 200,
     ) -> None:
         self.repo_id = str(repo_id)
-        self.infer_batch_size = int(infer_batch_size)
+        self.infer_batch_size = None if infer_batch_size is None else int(infer_batch_size)
         self.calibrate = bool(calibrate)
         self.max_calib_batches = None if max_calib_batches is None else int(max_calib_batches)
 
@@ -205,6 +235,7 @@ class _TimesFMBase(BaseForecaster):
         self._tfm: Optional[_TimesFMForecastFn] = None
         self._calibrator: Optional[AffineCalibrator] = None
         self._device: Optional[torch.device] = None
+        self._eff_infer_batch_size: Optional[int] = None
 
     def fit(self, bundle: ProcBundle, *, device: Optional[torch.device] = None) -> None:
         self._device = device
@@ -213,12 +244,13 @@ class _TimesFMBase(BaseForecaster):
         x_cols = list(bundle.x_cols)
         y_cols = list(bundle.y_cols)
         self._y2x_idx = [x_cols.index(c) for c in y_cols]
+        self._eff_infer_batch_size = _effective_infer_batch_size(bundle, self.infer_batch_size, len(self._y2x_idx))
 
         self._tfm = _load_timesfm(
             repo_id=self.repo_id,
             pred_len=self._pred_len,
             device=device,
-            infer_batch_size=self.infer_batch_size,
+            infer_batch_size=self._eff_infer_batch_size,
         )
 
         if self.calibrate:
@@ -259,9 +291,10 @@ class _TimesFMBase(BaseForecaster):
                     arr = ctx_y_cpu[i, start:, j].numpy().astype(np.float32, copy=False)
                     inputs.append(arr)
 
+        assert self._eff_infer_batch_size is not None
         preds: List[np.ndarray] = []
-        for s in range(0, len(inputs), self.infer_batch_size):
-            chunk = inputs[s : s + self.infer_batch_size]
+        for s in range(0, len(inputs), self._eff_infer_batch_size):
+            chunk = inputs[s : s + self._eff_infer_batch_size]
             pred = self._tfm.forecast(chunk, horizon=self._pred_len)
             preds.append(pred)
 
@@ -312,12 +345,17 @@ class _TimesFMBase(BaseForecaster):
             "pred_len": self._pred_len,
             "y2x_idx": self._y2x_idx,
             "calibrator": self._calibrator,
+            "eff_infer_batch_size": self._eff_infer_batch_size,
         }
 
     def _restore_checkpoint_state(self, state: Dict[str, Any]) -> None:
         self._pred_len = state.get("pred_len")
         self._y2x_idx = state.get("y2x_idx")
         self._calibrator = state.get("calibrator")
+        # Fall back to the explicit hparam (or, if that's also None, the
+        # pre-auto-sizing default) -- load_checkpoint has no bundle to
+        # recompute this from, unlike fit().
+        self._eff_infer_batch_size = state.get("eff_infer_batch_size") or self.infer_batch_size or 64
 
     def save_checkpoint(self, path: Union[str, Path]) -> None:
         p = Path(path)
@@ -336,7 +374,7 @@ class _TimesFMBase(BaseForecaster):
                 repo_id=self.repo_id,
                 pred_len=self._pred_len,
                 device=device,
-                infer_batch_size=self.infer_batch_size,
+                infer_batch_size=self._eff_infer_batch_size,
             )
 
 
@@ -350,7 +388,7 @@ class _TimesFMXRegBase(_TimesFMBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         calibrate: bool = False,
         max_calib_batches: Optional[int] = 200,
         # xreg knobs
@@ -476,11 +514,12 @@ class _TimesFMXRegBase(_TimesFMBase):
         # monthly series
         freq = [1] * len(inputs)
 
+        assert self._eff_infer_batch_size is not None
         preds: List[np.ndarray] = []
-        for s in range(0, len(inputs), self.infer_batch_size):
-            chunk_inputs = inputs[s : s + self.infer_batch_size]
-            chunk_dyn = {k: v[s : s + self.infer_batch_size] for k, v in dyn_num.items()}
-            chunk_freq = freq[s : s + self.infer_batch_size]
+        for s in range(0, len(inputs), self._eff_infer_batch_size):
+            chunk_inputs = inputs[s : s + self._eff_infer_batch_size]
+            chunk_dyn = {k: v[s : s + self._eff_infer_batch_size] for k, v in dyn_num.items()}
+            chunk_freq = freq[s : s + self._eff_infer_batch_size]
 
             pred = self._tfm.forecast_with_covariates(
                 inputs=chunk_inputs,
@@ -517,7 +556,7 @@ class TimesFMZeroForecaster(_TimesFMBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
     ) -> None:
         super().__init__(repo_id=repo_id, infer_batch_size=infer_batch_size, calibrate=False)
 
@@ -533,7 +572,7 @@ class TimesFMCalibratedForecaster(_TimesFMBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         max_calib_batches: Optional[int] = 200,
     ) -> None:
         super().__init__(
@@ -555,7 +594,7 @@ class TimesFMXRegZeroForecaster(_TimesFMXRegBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         xreg_mode: str = "xreg + timesfm",
         ridge: float = 0.0,
         covar_horizon_fill: str = "last",
@@ -580,7 +619,7 @@ class TimesFMXRegCalibratedForecaster(_TimesFMXRegBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         max_calib_batches: Optional[int] = 200,
         xreg_mode: str = "xreg + timesfm",
         ridge: float = 0.0,
@@ -714,7 +753,7 @@ class TimesFMFullFineTuneForecaster(_TimesFMBase):
         self,
         *,
         repo_id: str = "google/timesfm-1.0-200m-pytorch",
-        infer_batch_size: int = 64,
+        infer_batch_size: Optional[int] = None,
         # fine-tune hparams
         ft_lr: float = 1e-4,
         ft_weight_decay: float = 0.0,

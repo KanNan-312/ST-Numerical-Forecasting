@@ -2,8 +2,27 @@ model:
   name: chronos2_ft
   hparams:
     model_id: amazon/chronos-2
-    infer_batch_size: 128
+    # infer_batch_size is left unset (None): Chronos2 then auto-sizes its
+    # internal predict_df() batching from dataloader.batch_size below
+    # (times Dy, always 1 for this wrapper) -- there's nothing to batch
+    # beyond what one predict_batch call receives anyway. Only set
+    # infer_batch_size explicitly if you want a ceiling *smaller* than
+    # dataloader.batch_size (e.g. to protect the model's own GPU memory).
     point: median
     cross_learning: false
     context_length: null
-    max_calib_batches: 200
+    # max_calib_batches * dataloader.batch_size = total calibration sample
+    # count (_fit_calibrator's loop). Lowered from 200 to keep that total
+    # (~3200 samples) roughly the same now that batch_size jumped
+    # 128->512 -- leaving it at 200 would mean ~100k calibration samples,
+    # 4x more fit-time work for the one-time calibrator fit with no real
+    # benefit.
+    max_calib_batches: 50
+dataloader:
+  # 512 -- Chronos-2's exact parameter count isn't confirmed here, but it's
+  # architecturally heavier than chronos-t5-small (multivariate/covariate
+  # support, joint-forecast machinery), so kept a notch below plain
+  # Chronos-1's 1024. Reasoned estimate for a ~20GB GPU at inference (no
+  # gradients), not benchmarked on real hardware (this environment has no
+  # GPU to test against). If this OOMs, halve it and retry.
+  batch_size: 512

@@ -1,0 +1,18 @@
+# Graph-free variant of timefuse.yaml, for datasets with no graph.npz (e.g.
+# redfin_metro_housing). Same sub_models list as ensemble_st_nograph.yaml --
+# see its comment (dcrnn dropped; graph_wavenet needs no swap, it's already
+# requires_graph=False; mtgnn dropped as a bad architectural fit for this
+# dataset's seq_len=4 window).
+model:
+  name: timefuse
+  hparams:
+    sub_models: [stid, graph_wavenet, staeformer, dlinear, itransformer, patchtst, timemixer]
+    sub_model_hparams: {}
+    use_pretrained: true
+    top_k_experts: 3
+    mae_ratio: 0.5
+    fusor_lr: 0.001
+    fusor_weight_decay: 0.0
+    fusor_epochs: 200
+    fusor_patience: 20
+    fusor_val_frac: 0.15
