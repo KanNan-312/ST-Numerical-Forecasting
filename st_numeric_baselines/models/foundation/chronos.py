@@ -535,11 +535,29 @@ class _Chronos2FTConfig:
 
 
 def _marks_to_timestamps(marks_2col: np.ndarray):
-    """Convert [L,2] year/month marks into pandas timestamps."""
+    """Best-effort fallback only (see predict_batch, which prefers slicing
+    real calendar dates out of ``bundle.aligned_proc.dates`` via the
+    window's own ``t0``) -- this reconstructs an approximate timestamp from
+    the raw [L,2] time-mark columns, WHICH ARE NOT ALWAYS (year, month):
+    data/io.py::_build_time_marks picks the mark layout from the dataset's
+    own cadence -- (year, month) for >=20 day gaps, (dow, month) for 1-20
+    day gaps (e.g. this repo's weekly datasets), (tod_frac, dow) for
+    sub-daily gaps. Interpreting a (dow, month) or (tod_frac, dow) pair as
+    (year, month) silently produces a nonsense "year" (e.g. dow=6 parsed as
+    year=6) that pandas then fails to parse as a real calendar date. Since
+    this path only runs when per-row meta (and thus the real date) is
+    unavailable, fall back further to a synthetic monthly range anchored at
+    an arbitrary epoch rather than raising -- exact calendar values don't
+    matter here, only that Chronos-2 gets *some* monotonically increasing
+    per-row timestamp.
+    """
     pd = _require_pandas()
     years = marks_2col[:, 0].astype(int)
     months = marks_2col[:, 1].astype(int)
-    return pd.to_datetime({"year": years, "month": months, "day": np.ones_like(years)})
+    try:
+        return pd.to_datetime({"year": years, "month": months, "day": np.ones_like(years)})
+    except (ValueError, TypeError):
+        return pd.date_range("2000-01-01", periods=marks_2col.shape[0], freq="MS")
 
 
 def _pick_value_col(pred_df: Any, *, point: str) -> Any:
@@ -809,7 +827,9 @@ class _Chronos2Base(BaseForecaster):
         ctx_mark = x_mark[:, -seq_len:, :].detach().cpu().numpy()  # [B,seq_len,2]
 
         metas = batch.get("meta", [])
+        real_dates = bundle.aligned_proc.dates  # List[pd.Timestamp], exact per-time-index calendar dates
         ids: List[str] = []
+        t0s: List[Optional[int]] = []
         for i in range(B):
             try:
                 m = metas[i]
@@ -818,10 +838,26 @@ class _Chronos2Base(BaseForecaster):
                 ids.append(f"{z}__{t}")
             except Exception:
                 ids.append(f"{i:06d}")
+                m = None
+            t0: Optional[int] = None
+            if m is not None and "t0" in m:
+                t0 = int(m["t0"])
+                if not (0 <= t0 and t0 + seq_len <= len(real_dates)):
+                    t0 = None
+            t0s.append(t0)
 
         dfs: List[Any] = []
         for i in range(B):
-            ts = _marks_to_timestamps(ctx_mark[i])
+            # Prefer the exact calendar dates the context window actually
+            # came from (sliced via its own t0) over reconstructing an
+            # approximate timestamp from the lossy, cadence-dependent 2-col
+            # time marks (see _marks_to_timestamps' own docstring for why
+            # that reconstruction isn't reliable for every dataset).
+            t0 = t0s[i]
+            if t0 is not None:
+                ts = pd.DatetimeIndex(real_dates[t0 : t0 + seq_len])
+            else:
+                ts = _marks_to_timestamps(ctx_mark[i])
             df_i = pd.DataFrame(ctx[i], columns=self._x_cols)
 
             # Chronos-2 expects at least: item_id, timestamp, and the target column.
