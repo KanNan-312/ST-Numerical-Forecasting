@@ -24,7 +24,11 @@ data:
   path: data/chi_taxi/chi_taxi.npz
   target_col: inflow
   feature_cols: [outflow]
-  start_time: null   # not confirmed -- set it if you know Chicago's taxi npz's true start date
+  start_time: "2021-01-01"   # NOT stated verbatim in UrbanGPT's own README/code (checked -- absent);
+                              # inferred from the file's own name (2021-CHI_taxi_77x17520x2.npz) plus
+                              # its length: 17520 steps * 60min = 730 days, exactly 2021-01-01 ->
+                              # 2022-12-31 (365+365 non-leap days) -- consistent, not independently
+                              # confirmed by a literal source statement
   freq_minutes: 60
   impute: true
   n_zip: 0
@@ -33,12 +37,18 @@ graph:
   path: data/chi_taxi/graph.npz
 
 split:
+  # 50/10/40 chronological ratio -- matches OpenCity's own
+  # conf/general_conf/global_baselines.conf (val_ratio=0.1, test_ratio=0.4),
+  # the split its paper uses to train/evaluate comparison baselines (not its
+  # own LLM pretraining mode, which uses val_ratio=test_ratio=0.0) on this
+  # exact dataset -- the literature split to match here, unlike
+  # nyc_crime.yaml's datasets where no such split exists upstream.
   mode: ratio
-  train_ratio: 0.7
+  train_ratio: 0.5
   val_ratio: 0.1
 
 window:
   seq_len: 12
   label_len: 12
   pred_len: 12
-  test_stride: 139   # 26 test windows (vs 3493 at stride 1); coprime to 24 -> all hours of day
+  test_stride: 1   # evaluate every test window (no subsampling) -- repo default

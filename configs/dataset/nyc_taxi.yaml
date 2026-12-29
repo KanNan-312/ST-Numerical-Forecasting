@@ -40,15 +40,18 @@ graph:
   path: data/nyc_taxi/graph.npz
 
 split:
-  # 70/10/20 chronological ratio -- UrbanGPT's OWN code does not use a plain
+  # 50/10/40 chronological ratio -- UrbanGPT's OWN code does not use a plain
   # chronological split at all (confirmed from its dataloader.py: training
   # uses a fixed index-position slice per sub-dataset, and evaluation uses
   # a cross-region zero-shot holdout -- a scheme specific to its LLM
   # zero-shot-generalization research question, not a point-forecasting
-  # benchmark split). There's no literature split to match here, so this
-  # keeps the repo's own standard chronological-ratio convention instead.
+  # benchmark split). Since graph.path above switched to OpenCity's own
+  # NYC_TAXI_rn_adj.npy, this now matches OpenCity's
+  # conf/general_conf/global_baselines.conf split instead (val_ratio=0.1,
+  # test_ratio=0.4) -- the split its paper uses to train/evaluate comparison
+  # baselines on this exact dataset.
   mode: ratio
-  train_ratio: 0.7
+  train_ratio: 0.5
   val_ratio: 0.1
 
 window:

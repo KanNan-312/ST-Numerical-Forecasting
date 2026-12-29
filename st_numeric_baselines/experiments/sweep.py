@@ -43,9 +43,9 @@ def _log_dataset_summary(aligned: AlignedData, bundle: ProcBundle) -> None:
     t_test = split.test[1] - split.test[0]
     print("=" * 60)
     print("Dataset summary")
-    print(f"  ZIPs: {aligned.n_zip}  |  time steps: {aligned.n_time}  ({date_start} → {date_end})  |  features: {aligned.n_features}")
+    print(f"  ZIPs: {aligned.n_zip}  |  time steps: {aligned.n_time}  ({date_start} -> {date_end})  |  features: {aligned.n_features}")
     def _warn(n: int, name: str) -> str:
-        return "  *** EMPTY — no valid windows ***" if n == 0 else ""
+        return "  *** EMPTY - no valid windows ***" if n == 0 else ""
 
     print(f"  train: {_dr(*split.train)}  ({t_train} months,  {n_train} samples){_warn(n_train, 'train')}")
     print(f"  val:   {_dr(*split.val)}  ({t_val} months,  {n_val} samples){_warn(n_val, 'val')}")
