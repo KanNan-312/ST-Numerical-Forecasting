@@ -2,11 +2,24 @@
 # Not usable until you've downloaded all_nyc_taxi_263x105216x2.npz from
 # https://huggingface.co/datasets/bjdwh/UrbanGPT_ori_stdata (st_data.zip -> st_data/; NOT ST_data_urbangpt, which only holds instruction JSONs)
 #
-# NO PREDEFINED GRAPH SHIPS WITH THIS DATASET (confirmed from source: the
-# original model stores but never uses an adjacency at all -- pure
-# dilated-conv over the node axis). Use a requires_graph=False model
-# (staeformer, stid, agcrn, mtgnn, testam, st_hhol) or build your own graph
-# (e.g. scripts/build_knn_graph.py if you have region coordinates).
+# UrbanGPT itself ships NO predefined graph for this dataset (confirmed from
+# source: its own ST-Encoder runs with gcn_true=False/buildA_true=False --
+# pure dilated-conv over the node axis, no graph message-passing at all, so
+# it never needed one). graph.path below (data/nyc_taxi/graph.npz) is the
+# OFFICIAL graph from OpenCity's own prepared release (HKUDS/OpenCity,
+# NYC_TAXI_rn_adj.npy -- their pretraining data uses this exact npz+npy pair,
+# node-for-node identical to all_nyc_taxi_263x105216x2.npz above; verified
+# byte-for-byte). Using the authors' own adjacency (rather than a graph we
+# built ourselves) avoids having to separately justify a dataset/graph
+# deviation from the paper later.
+#
+# Known limitation, inherited from upstream: 31 of 263 nodes are fully
+# isolated in this graph (taxi_0/EWR -- genuinely isolated, it's in NJ -- plus
+# 30 zones UrbanGPT's own raster-grid centroid method never covered). An
+# alternative graph we built from the NYC TLC's official taxi-zone shapefile
+# (real polygon centroids, no coverage gaps, only taxi_0 isolated) is kept at
+# data/nyc_taxi/graph_shapefile_knn.npz / scripts/build_nyc_taxi_graph.py as
+# a documented fallback, not currently wired in.
 dataset:
   name: nyc_taxi
 
@@ -24,7 +37,7 @@ data:
   n_zip: 0
 
 graph:
-  path: null
+  path: data/nyc_taxi/graph.npz
 
 split:
   # 70/10/20 chronological ratio -- UrbanGPT's OWN code does not use a plain

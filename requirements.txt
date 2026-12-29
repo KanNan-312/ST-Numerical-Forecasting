@@ -14,6 +14,11 @@ xgboost
 networkx
 libpysal
 
+# Optional: scripts/build_nyc_taxi_graph.py reads the NYC TLC's official
+# taxi-zone shapefile to compute zone centroids.
+geopandas
+shapely
+
 # Optional: pandas.read_hdf for METR-LA/PEMS-BAY's .h5 format
 # (data/io.py::load_metr_la / load_pems_bay).
 tables

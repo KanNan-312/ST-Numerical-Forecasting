@@ -3,7 +3,19 @@
 # 17520 hourly steps -- confirmed shape) from
 # https://huggingface.co/datasets/bjdwh/UrbanGPT_ori_stdata (st_data.zip -> st_data/; NOT ST_data_urbangpt, which only holds instruction JSONs)
 #
-# NO PREDEFINED GRAPH SHIPS WITH THIS DATASET -- same as nyc_taxi.yaml.
+# graph.path below is the OFFICIAL graph from OpenCity's own prepared release
+# (HKUDS/OpenCity, CHI_TAXI_rn_adj.npy -- node data verified byte-identical
+# to chi_taxi.npz above). Row order (0-indexed chi_0..chi_76) was verified
+# against Chicago's 77 official Community Areas: a true polygon-contiguity
+# graph built from the city's own Community Area boundary shapefile
+# (shared with chicago_crime_weekly.yaml's graph) matches 386/394 of this
+# graph's edges in that same row order, with no reindexing needed -- i.e.
+# the "77" here is the same 77 Community Areas, same numbering, as
+# chicago_crime_weekly. NOTE: the build method differs from
+# chicago_crime_weekly's graph -- that one is pure shapefile-boundary
+# contiguity (394/394 exact match to true contiguity), this one is a denser
+# graph (848 edges vs 394, mean degree 11 vs 5.1) that mostly contains
+# contiguity as a subset plus ~460 extra distance/road-reachability edges.
 dataset:
   name: chi_taxi
 
@@ -18,7 +30,7 @@ data:
   n_zip: 0
 
 graph:
-  path: null
+  path: data/chi_taxi/graph.npz
 
 split:
   mode: ratio
