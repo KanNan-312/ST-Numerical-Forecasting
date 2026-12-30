@@ -31,13 +31,15 @@ graph:
   path: data/nyc_crime/graph.npz  # 4-connected 46x47 grid, built by scripts/build_grid_graph.py
 
 split:
-  # 70/10/20 chronological ratio -- same reasoning as nyc_taxi.yaml:
-  # UrbanGPT's own code uses a fixed index-position training slice plus a
-  # cross-region zero-shot holdout, not a chronological split, so there's
-  # no literature split to match -- this keeps the repo's own standard
-  # chronological-ratio convention instead.
+  # 50/10/40 chronological ratio -- UrbanGPT's own code uses a fixed
+  # index-position training slice plus a cross-region zero-shot holdout
+  # (not a chronological split) for this dataset, so there's no
+  # UrbanGPT-literature split to match. Using OpenCity's
+  # conf/general_conf/global_baselines.conf split instead (val_ratio=0.1,
+  # test_ratio=0.4), for consistency with nyc_taxi.yaml/chi_taxi.yaml, even
+  # though OpenCity itself has no NYC-crime dataset of its own.
   mode: ratio
-  train_ratio: 0.7
+  train_ratio: 0.5
   val_ratio: 0.1
 
 window:
