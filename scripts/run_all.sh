@@ -47,7 +47,8 @@ DATASETS=(
 
 # dataset -> window label (w{seq_len}_h{pred_len}, from each dataset's own
 # configs/dataset/<name>.yaml -- NOT all the same: chicago_crime_weekly is
-# w4_h4, nyc_crime is w12_h3, everything else here is w12_h12).
+# w4_h4, everything else here (including nyc_crime, matching UrbanGPT's own
+# 12-in/12-out instruction template) is w12_h12).
 declare -A WINDOWS=(
   [pems03]="w12_h12"
   [pems04]="w12_h12"
@@ -58,7 +59,7 @@ declare -A WINDOWS=(
   [chicago_crime_weekly]="w4_h4"
   [nyc_taxi]="w12_h12"
   [nyc_bike]="w12_h12"
-  [nyc_crime]="w12_h3"
+  [nyc_crime]="w12_h12"
 )
 
 for DATASET in "${DATASETS[@]}"; do

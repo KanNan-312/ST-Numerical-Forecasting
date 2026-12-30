@@ -200,7 +200,7 @@ Confirmed from source (`instruction_generate/load_dataset.py`):
 | `nyc_taxi`  | flat `[263, T, 2]`        | 263  | `inflow`, `outflow` | 30-min |
 | `chi_taxi`  | flat `[77, T, 2]`         | 77   | `inflow`, `outflow` | hourly (inferred) |
 | `nyc_bike`  | grid `[46, 47, T, 2]`     | 2162 | `inflow`, `outflow` | 30-min |
-| `nyc_crime` | grid `[46, 47, T, 4]`     | 2162 | `burglaries`, `burglaries_aux`, `larcenies`, `larcenies_aux` | daily |
+| `nyc_crime` | grid `[46, 47, T, 4]`     | 2162 | `burglaries`, `larcenies`, `robberies`, `assaults` | daily |
 
 `nyc_bike`/`nyc_crime`'s grid shape is flattened row-major to a flat node axis with ids
 `"{prefix}{i}_{j}"` recording the original grid position — which also means a
